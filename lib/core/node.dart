@@ -729,7 +729,10 @@ class PrzesylNode {
       }
       if (request.method == 'POST' && path == Protocol.pathShow) {
         await request.drain<void>().catchError((_) {});
-        final local = request.connectionInfo?.remoteAddress.isLoopback ?? false;
+        final remote = request.connectionInfo?.remoteAddress;
+        // Na gnieździe IPv6 połączenie z 127.0.0.1 widać jako ::ffff:127.0.0.1.
+        final local = remote != null &&
+            (remote.isLoopback || remote.address.toLowerCase().startsWith('::ffff:127.'));
         if (!local) return _sendJson(request, 403, {'error': 'forbidden'});
         onShowRequested?.call();
         return _sendJson(request, 200, {'ok': true, 'id': identity.id});
