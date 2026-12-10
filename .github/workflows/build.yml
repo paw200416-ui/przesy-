@@ -3,7 +3,6 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   release:
     types: [published]
@@ -37,16 +36,58 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release
-      - name: Spakuj aplikację
+      - name: Zbuduj instalator
         shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Przesyl-Windows.zip
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          $version = "0.1.0"
+          if ("${{ github.event_name }}" -eq "release") { $version = "${{ github.ref_name }}".TrimStart("v") }
+          & $iscc "/DAppVersion=$version" installer\przesyl.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist
       - uses: actions/upload-artifact@v4
         with:
           name: Przesyl-Windows
-          path: Przesyl-Windows.zip
+          path: dist/Przesyl-Setup.exe
           retention-days: 30
       - name: Dołącz do wydania
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
-          files: Przesyl-Windows.zip
+          files: dist/Przesyl-Setup.exe
+
+  macos:
+    needs: test
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.2
+          cache: true
+      - run: flutter config --enable-swift-package-manager
+      - run: flutter pub get
+      - run: flutter build macos --release
+      - name: Zbuduj plik .dmg
+        run: |
+          mkdir -p dmg dist
+          cp -R build/macos/Build/Products/Release/Przesyl.app dmg/
+          ln -s /Applications dmg/Aplikacje
+          hdiutil create -volname "Przesył" -srcfolder dmg -ov -format UDZO dist/Przesyl.dmg
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Przesyl-Mac
+          path: dist/Przesyl.dmg
+          retention-days: 30
+      - name: Dołącz do wydania
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Przesyl.dmg
