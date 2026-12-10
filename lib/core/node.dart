@@ -1,0 +1,705 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+
+import 'identity.dart';
+import 'models.dart';
+import 'protocol.dart';
+
+/// Błąd zrozumiały dla użytkownika.
+class PrzesylException implements Exception {
+  PrzesylException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+class ActivePairCode {
+  ActivePairCode(this.code) : expires = DateTime.now().add(Protocol.pairCodeLifetime);
+  final String code;
+  final DateTime expires;
+  int failedAttempts = 0;
+  bool get isExpired => DateTime.now().isAfter(expires);
+}
+
+typedef AddressResolver = ({String host, int port})? Function(String deviceId);
+
+/// Serce aplikacji: serwer HTTPS, klient, parowanie i przesyłanie.
+/// Czysty Dart (bez Fluttera), żeby dało się go testować.
+class PrzesylNode {
+  PrzesylNode({
+    required this.identity,
+    required this.dataDir,
+    required this.downloadDir,
+    this.platform = '',
+    this.preferredPort = Protocol.defaultPort,
+  });
+
+  final DeviceIdentity identity;
+  final Directory dataDir;
+  Directory downloadDir;
+  final String platform;
+  final int preferredPort;
+
+  /// Podpowiada aktualny adres urządzenia (np. z mDNS).
+  AddressResolver? resolveAddress;
+
+  final Map<String, PairedDevice> paired = {};
+  final List<TransferItem> history = [];
+  ActivePairCode? _pairCode;
+  HttpServer? _server;
+
+  final StreamController<void> _changes = StreamController<void>.broadcast();
+  Stream<void> get changes => _changes.stream;
+
+  final StreamController<TransferItem> _incoming = StreamController<TransferItem>.broadcast();
+
+  /// Zakończone odbiory (pliki i teksty).
+  Stream<TransferItem> get received => _incoming.stream;
+
+  int get port => _server?.port ?? 0;
+
+  ActivePairCode? get pairCode {
+    final code = _pairCode;
+    if (code != null && code.isExpired) _pairCode = null;
+    return _pairCode;
+  }
+
+  void _notify() {
+    if (!_changes.isClosed) _changes.add(null);
+  }
+
+  // ---------------------------------------------------------------- start/stop
+
+  Future<void> start() async {
+    await _loadPaired();
+    final context = identity.securityContext();
+    _server = await _bind(context, preferredPort) ?? await _bind(context, 0);
+    if (_server == null) {
+      throw PrzesylException('Nie udało się uruchomić serwera.');
+    }
+    _server!.listen(_handle, onError: (_) {});
+  }
+
+  Future<HttpServer?> _bind(SecurityContext context, int port) async {
+    try {
+      return await HttpServer.bindSecure(InternetAddress.anyIPv6, port, context, v6Only: false);
+    } on SocketException {
+      try {
+        return await HttpServer.bindSecure(InternetAddress.anyIPv4, port, context);
+      } on SocketException {
+        return null;
+      }
+    }
+  }
+
+  Future<void> stop() async {
+    await _server?.close(force: true);
+    _server = null;
+    await _changes.close();
+    await _incoming.close();
+  }
+
+  // ------------------------------------------------------------------- zapis
+
+  File get _pairedFile => File(p.join(dataDir.path, 'paired.json'));
+
+  Future<void> _loadPaired() async {
+    paired.clear();
+    if (!await _pairedFile.exists()) return;
+    try {
+      final list = jsonDecode(await _pairedFile.readAsString()) as List<dynamic>;
+      for (final entry in list) {
+        final device = PairedDevice.fromJson(entry as Map<String, dynamic>);
+        paired[device.id] = device;
+      }
+    } catch (_) {
+      // Uszkodzony plik: zaczynamy od pustej listy.
+    }
+  }
+
+  Future<void> _savePaired() async {
+    await dataDir.create(recursive: true);
+    final tmp = File('${_pairedFile.path}.tmp');
+    await tmp.writeAsString(
+      jsonEncode(paired.values.map((d) => d.toJson()).toList()),
+      flush: true,
+    );
+    await tmp.rename(_pairedFile.path);
+  }
+
+  // ---------------------------------------------------------------- parowanie
+
+  /// Pokazuje nowy kod parowania (unieważnia poprzedni).
+  ActivePairCode startPairing() {
+    _pairCode = ActivePairCode(newPairCode());
+    _notify();
+    return _pairCode!;
+  }
+
+  void cancelPairing() {
+    _pairCode = null;
+    _notify();
+  }
+
+  /// Paruje z urządzeniem pod [host]:[port], które pokazuje [code].
+  Future<PairedDevice> pairWith({
+    required String host,
+    required int port,
+    required String code,
+  }) async {
+    code = code.replaceAll(RegExp(r'\s'), '');
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      throw PrzesylException('Kod musi mieć 6 cyfr.');
+    }
+    // 1. Pobieramy informacje i zapamiętujemy odcisk certyfikatu.
+    String? serverFp;
+    final info = await _jsonRequest(
+      'GET',
+      _uri(host, port, Protocol.pathInfo),
+      onFingerprint: (fp) => serverFp = fp,
+    );
+    if (serverFp == null) throw PrzesylException('Brak certyfikatu drugiej strony.');
+    final serverId = info['id'] as String;
+    if (serverId == identity.id) {
+      throw PrzesylException('To jest to samo urządzenie.');
+    }
+
+    // 2. Wysyłamy dowód znajomości kodu, przypięty do tego samego certyfikatu.
+    final myToken = newToken();
+    final Map<String, dynamic> response;
+    try {
+      response = await _jsonRequest(
+        'POST',
+        _uri(host, port, Protocol.pathPair),
+        expectedFingerprint: serverFp,
+        body: {
+          'id': identity.id,
+          'alias': identity.alias,
+          'platform': platform,
+          'fingerprint': identity.fingerprint,
+          'port': this.port,
+          'token': myToken,
+          'proof': pairRequestProof(
+            code: code,
+            serverFingerprint: serverFp!,
+            clientFingerprint: identity.fingerprint,
+            clientId: identity.id,
+          ),
+        },
+      );
+    } on _HttpStatusException catch (e) {
+      if (e.error == 'bad_code') throw PrzesylException('Nieprawidłowy kod.');
+      if (e.error == 'no_code') {
+        throw PrzesylException('Na drugim urządzeniu nie ma aktywnego kodu. Kliknij tam „Pokaż kod”.');
+      }
+      rethrow;
+    }
+
+    // 3. Sprawdzamy, że druga strona też zna kod.
+    final expectedProof = pairResponseProof(
+      code: code,
+      serverFingerprint: serverFp!,
+      clientFingerprint: identity.fingerprint,
+      serverId: serverId,
+    );
+    if (response['id'] != serverId ||
+        !constantTimeEquals(response['proof'] as String? ?? '', expectedProof)) {
+      throw PrzesylException('Druga strona nie potwierdziła kodu. Parowanie przerwane.');
+    }
+
+    final device = PairedDevice(
+      id: serverId,
+      alias: response['alias'] as String? ?? 'Urządzenie',
+      platform: response['platform'] as String? ?? '',
+      fingerprint: serverFp!,
+      outToken: response['token'] as String,
+      inToken: myToken,
+      lastHost: host,
+      lastPort: port,
+    );
+    paired[device.id] = device;
+    await _savePaired();
+    _notify();
+    return device;
+  }
+
+  /// Usuwa parowanie (i próbuje powiadomić drugą stronę).
+  Future<void> unpair(String deviceId) async {
+    final device = paired[deviceId];
+    if (device == null) return;
+    try {
+      final address = _addressOf(device);
+      await _jsonRequest(
+        'POST',
+        _uri(address.host, address.port, Protocol.pathUnpair),
+        expectedFingerprint: device.fingerprint,
+        headers: _authHeaders(device),
+        body: const {},
+        timeout: const Duration(seconds: 3),
+      );
+    } catch (_) {
+      // Druga strona niedostępna: usuwamy tylko u nas.
+    }
+    paired.remove(deviceId);
+    await _savePaired();
+    _notify();
+  }
+
+  // ------------------------------------------------------------- wysyłanie
+
+  Future<void> sendText(String deviceId, String text) async {
+    final device = _requirePaired(deviceId);
+    final item = TransferItem(
+      direction: TransferDirection.outgoing,
+      kind: TransferKind.text,
+      deviceId: device.id,
+      deviceAlias: device.alias,
+      title: _preview(text),
+      text: text,
+      size: utf8.encode(text).length,
+    );
+    _addHistory(item);
+    try {
+      if (item.size > Protocol.maxTextBytes) {
+        throw PrzesylException('Tekst jest za długi (maks. 10 MB). Wyślij go jako plik.');
+      }
+      final address = _addressOf(device);
+      await _jsonRequest(
+        'POST',
+        _uri(address.host, address.port, Protocol.pathText),
+        expectedFingerprint: device.fingerprint,
+        headers: _authHeaders(device),
+        body: {'text': text},
+      );
+      item.transferred = item.size;
+      item.status = TransferStatus.done;
+    } catch (e) {
+      item.status = TransferStatus.failed;
+      item.error = _describe(e);
+      rethrow;
+    } finally {
+      _notify();
+    }
+  }
+
+  Future<void> sendFile(String deviceId, String path) async {
+    final device = _requirePaired(deviceId);
+    final file = File(path);
+    final size = await file.length();
+    final item = TransferItem(
+      direction: TransferDirection.outgoing,
+      kind: TransferKind.file,
+      deviceId: device.id,
+      deviceAlias: device.alias,
+      title: p.basename(path),
+      size: size,
+      path: path,
+    );
+    _addHistory(item);
+    final client = _client(expectedFingerprint: device.fingerprint);
+    try {
+      final address = _addressOf(device);
+      final request = await client.postUrl(_uri(address.host, address.port, Protocol.pathFile));
+      _authHeaders(device).forEach(request.headers.set);
+      request.headers.set(Protocol.headerFileName, Uri.encodeComponent(p.basename(path)));
+      request.headers.set(Protocol.headerFileSize, size.toString());
+      request.headers.contentType = ContentType.binary;
+      request.contentLength = size;
+      var lastNotify = DateTime.now();
+      await request.addStream(file.openRead().map((chunk) {
+        item.transferred += chunk.length;
+        final now = DateTime.now();
+        if (now.difference(lastNotify).inMilliseconds > 150) {
+          lastNotify = now;
+          _notify();
+        }
+        return chunk;
+      }));
+      final response = await request.close();
+      await _readJson(response);
+      item.transferred = size;
+      item.status = TransferStatus.done;
+    } catch (e) {
+      item.status = TransferStatus.failed;
+      item.error = _describe(e);
+      rethrow;
+    } finally {
+      client.close(force: true);
+      _notify();
+    }
+  }
+
+  // ------------------------------------------------------------------ serwer
+
+  Future<void> _handle(HttpRequest request) async {
+    try {
+      final path = request.uri.path;
+      if (request.method == 'GET' && path == Protocol.pathInfo) {
+        return _sendJson(request, 200, {
+          'id': identity.id,
+          'alias': identity.alias,
+          'platform': platform,
+          'fingerprint': identity.fingerprint,
+          'version': Protocol.version,
+        });
+      }
+      if (request.method == 'POST' && path == Protocol.pathPair) {
+        return await _handlePair(request);
+      }
+      if (request.method == 'POST' &&
+          (path == Protocol.pathText || path == Protocol.pathFile || path == Protocol.pathUnpair)) {
+        final device = _authenticate(request);
+        if (device == null) {
+          await request.drain<void>().catchError((_) {});
+          return _sendJson(request, 401, {'error': 'unauthorized'});
+        }
+        await _rememberAddress(device, request);
+        if (path == Protocol.pathText) return await _handleText(request, device);
+        if (path == Protocol.pathFile) return await _handleFile(request, device);
+        return await _handleUnpair(request, device);
+      }
+      await request.drain<void>().catchError((_) {});
+      return _sendJson(request, 404, {'error': 'not_found'});
+    } catch (e) {
+      try {
+        _sendJson(request, 500, {'error': 'internal'});
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _handlePair(HttpRequest request) async {
+    final body = await _readBodyJson(request, maxBytes: 64 * 1024);
+    final code = pairCode;
+    if (code == null) return _sendJson(request, 403, {'error': 'no_code'});
+
+    final clientId = body['id'];
+    final clientFp = body['fingerprint'];
+    final token = body['token'];
+    final proof = body['proof'];
+    if (clientId is! String || clientFp is! String || token is! String || proof is! String ||
+        clientId == identity.id || token.length < 32) {
+      return _sendJson(request, 400, {'error': 'bad_request'});
+    }
+    final expected = pairRequestProof(
+      code: code.code,
+      serverFingerprint: identity.fingerprint,
+      clientFingerprint: clientFp,
+      clientId: clientId,
+    );
+    if (!constantTimeEquals(proof, expected)) {
+      code.failedAttempts++;
+      if (code.failedAttempts >= Protocol.maxPairAttempts) _pairCode = null;
+      _notify();
+      return _sendJson(request, 403, {'error': 'bad_code'});
+    }
+
+    final rawPort = body['port'];
+    final device = PairedDevice(
+      id: clientId,
+      alias: _cleanAlias(body['alias']),
+      platform: body['platform'] is String ? body['platform'] as String : '',
+      fingerprint: clientFp,
+      outToken: token,
+      inToken: newToken(),
+      lastHost: request.connectionInfo?.remoteAddress.address,
+      lastPort: rawPort is int && rawPort > 0 && rawPort < 65536 ? rawPort : null,
+    );
+    paired[device.id] = device;
+    _pairCode = null;
+    await _savePaired();
+    _notify();
+    return _sendJson(request, 200, {
+      'id': identity.id,
+      'alias': identity.alias,
+      'platform': platform,
+      'token': device.inToken,
+      'proof': pairResponseProof(
+        code: code.code,
+        serverFingerprint: identity.fingerprint,
+        clientFingerprint: clientFp,
+        serverId: identity.id,
+      ),
+    });
+  }
+
+  Future<void> _handleUnpair(HttpRequest request, PairedDevice device) async {
+    await request.drain<void>().catchError((_) {});
+    paired.remove(device.id);
+    await _savePaired();
+    _notify();
+    return _sendJson(request, 200, {'ok': true});
+  }
+
+  Future<void> _handleText(HttpRequest request, PairedDevice device) async {
+    final body = await _readBodyJson(request, maxBytes: Protocol.maxTextBytes + 1024);
+    final text = body['text'];
+    if (text is! String) return _sendJson(request, 400, {'error': 'bad_request'});
+    final item = TransferItem(
+      direction: TransferDirection.incoming,
+      kind: TransferKind.text,
+      deviceId: device.id,
+      deviceAlias: device.alias,
+      title: _preview(text),
+      text: text,
+      size: utf8.encode(text).length,
+    )
+      ..status = TransferStatus.done;
+    item.transferred = item.size;
+    _addHistory(item);
+    _incoming.add(item);
+    _notify();
+    return _sendJson(request, 200, {'ok': true});
+  }
+
+  Future<void> _handleFile(HttpRequest request, PairedDevice device) async {
+    final rawName = request.headers.value(Protocol.headerFileName);
+    final size = int.tryParse(request.headers.value(Protocol.headerFileSize) ?? '');
+    if (rawName == null || size == null || size < 0) {
+      await request.drain<void>().catchError((_) {});
+      return _sendJson(request, 400, {'error': 'bad_request'});
+    }
+    String decoded;
+    try {
+      decoded = Uri.decodeComponent(rawName);
+    } catch (_) {
+      decoded = rawName;
+    }
+    final dir = downloadDir;
+    await dir.create(recursive: true);
+    final name = uniqueName(
+      sanitizeFileName(decoded),
+      (candidate) =>
+          File(p.join(dir.path, candidate)).existsSync() ||
+          File(p.join(dir.path, '.$candidate.przesyl-part')).existsSync(),
+    );
+    final target = File(p.join(dir.path, name));
+    final part = File(p.join(dir.path, '.$name.przesyl-part'));
+
+    final item = TransferItem(
+      direction: TransferDirection.incoming,
+      kind: TransferKind.file,
+      deviceId: device.id,
+      deviceAlias: device.alias,
+      title: name,
+      size: size,
+      path: target.path,
+    );
+    _addHistory(item);
+    _notify();
+
+    final sink = part.openWrite();
+    var lastNotify = DateTime.now();
+    try {
+      await for (final chunk in request) {
+        item.transferred += chunk.length;
+        if (item.transferred > size) {
+          throw PrzesylException('Otrzymano więcej danych niż zapowiedziano.');
+        }
+        sink.add(chunk);
+        final now = DateTime.now();
+        if (now.difference(lastNotify).inMilliseconds > 150) {
+          lastNotify = now;
+          _notify();
+        }
+      }
+      await sink.flush();
+      await sink.close();
+      if (item.transferred != size) {
+        throw PrzesylException('Przesyłanie przerwane (odebrano ${item.transferred} z $size B).');
+      }
+      await part.rename(target.path);
+      item.status = TransferStatus.done;
+      _incoming.add(item);
+      _notify();
+      return _sendJson(request, 200, {'ok': true});
+    } catch (e) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      try {
+        if (await part.exists()) await part.delete();
+      } catch (_) {}
+      item.status = TransferStatus.failed;
+      item.error = _describe(e);
+      _notify();
+      try {
+        _sendJson(request, 400, {'error': 'transfer_failed'});
+      } catch (_) {}
+    }
+  }
+
+  PairedDevice? _authenticate(HttpRequest request) {
+    final id = request.headers.value(Protocol.headerId);
+    final auth = request.headers.value(HttpHeaders.authorizationHeader);
+    if (id == null || auth == null || !auth.startsWith('Bearer ')) return null;
+    final device = paired[id];
+    if (device == null) return null;
+    return constantTimeEquals(auth.substring(7), device.inToken) ? device : null;
+  }
+
+  Future<void> _rememberAddress(PairedDevice device, HttpRequest request) async {
+    final host = request.connectionInfo?.remoteAddress.address;
+    final port = int.tryParse(request.headers.value(Protocol.headerPort) ?? '');
+    var changed = false;
+    if (host != null && host != device.lastHost) {
+      device.lastHost = host;
+      changed = true;
+    }
+    if (port != null && port > 0 && port < 65536 && port != device.lastPort) {
+      device.lastPort = port;
+      changed = true;
+    }
+    if (changed) await _savePaired();
+  }
+
+  // ----------------------------------------------------------- pomocnicze
+
+  PairedDevice _requirePaired(String deviceId) {
+    final device = paired[deviceId];
+    if (device == null) throw PrzesylException('To urządzenie nie jest sparowane.');
+    return device;
+  }
+
+  ({String host, int port}) _addressOf(PairedDevice device) {
+    final resolved = resolveAddress?.call(device.id);
+    if (resolved != null) return resolved;
+    if (device.lastHost != null && device.lastPort != null) {
+      return (host: device.lastHost!, port: device.lastPort!);
+    }
+    throw PrzesylException('Nie wiem, gdzie jest „${device.alias}”. Czy jest włączone i w tej samej sieci?');
+  }
+
+  Map<String, String> _authHeaders(PairedDevice device) => {
+        Protocol.headerId: identity.id,
+        Protocol.headerPort: port.toString(),
+        HttpHeaders.authorizationHeader: 'Bearer ${device.outToken}',
+      };
+
+  Uri _uri(String host, int port, String path) {
+    // Adres IPv6 z identyfikatorem strefy (fe80::1%en0) nie mieści się w URI.
+    final cleanHost = host.contains('%') ? host.substring(0, host.indexOf('%')) : host;
+    return Uri(scheme: 'https', host: cleanHost, port: port, path: path);
+  }
+
+  HttpClient _client({String? expectedFingerprint, void Function(String fp)? onFingerprint}) {
+    final client = HttpClient(context: SecurityContext(withTrustedRoots: false))
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..idleTimeout = const Duration(seconds: 15);
+    client.badCertificateCallback = (cert, host, port) {
+      final fp = fingerprintOfDer(cert.der);
+      onFingerprint?.call(fp);
+      return expectedFingerprint == null || constantTimeEquals(fp, expectedFingerprint);
+    };
+    return client;
+  }
+
+  Future<Map<String, dynamic>> _jsonRequest(
+    String method,
+    Uri uri, {
+    String? expectedFingerprint,
+    void Function(String fp)? onFingerprint,
+    Map<String, String> headers = const {},
+    Map<String, dynamic>? body,
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final client = _client(expectedFingerprint: expectedFingerprint, onFingerprint: onFingerprint);
+    try {
+      return await () async {
+        final request = await client.openUrl(method, uri);
+        headers.forEach(request.headers.set);
+        if (body != null) {
+          final bytes = utf8.encode(jsonEncode(body));
+          request.headers.contentType = ContentType.json;
+          request.contentLength = bytes.length;
+          request.add(bytes);
+        }
+        final response = await request.close();
+        return _readJson(response);
+      }()
+          .timeout(timeout);
+    } on HandshakeException {
+      throw PrzesylException(
+          'Certyfikat drugiego urządzenia się nie zgadza. Jeśli przeinstalowano aplikację, usuń parowanie i sparuj ponownie.');
+    } on SocketException {
+      throw PrzesylException('Nie można połączyć się z urządzeniem. Czy jest włączone i w tej samej sieci?');
+    } on TimeoutException {
+      throw PrzesylException('Urządzenie nie odpowiada.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<Map<String, dynamic>> _readJson(HttpClientResponse response) async {
+    final text = await utf8.decodeStream(response);
+    Map<String, dynamic> json;
+    try {
+      json = text.isEmpty ? <String, dynamic>{} : jsonDecode(text) as Map<String, dynamic>;
+    } catch (_) {
+      json = <String, dynamic>{};
+    }
+    if (response.statusCode == 401) {
+      throw PrzesylException('Drugie urządzenie nas nie rozpoznaje. Usuń parowanie i sparuj ponownie.');
+    }
+    if (response.statusCode != 200) {
+      throw _HttpStatusException(response.statusCode, json['error'] as String?);
+    }
+    return json;
+  }
+
+  Future<Map<String, dynamic>> _readBodyJson(HttpRequest request, {required int maxBytes}) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in request) {
+      builder.add(chunk);
+      if (builder.length > maxBytes) throw PrzesylException('Za duże zapytanie.');
+    }
+    final decoded = jsonDecode(utf8.decode(builder.takeBytes()));
+    if (decoded is! Map<String, dynamic>) throw PrzesylException('Złe zapytanie.');
+    return decoded;
+  }
+
+  void _sendJson(HttpRequest request, int status, Map<String, dynamic> body) {
+    final bytes = utf8.encode(jsonEncode(body));
+    request.response
+      ..statusCode = status
+      ..headers.contentType = ContentType.json
+      ..contentLength = bytes.length
+      ..add(bytes);
+    request.response.close().catchError((_) {});
+  }
+
+  void _addHistory(TransferItem item) {
+    history.insert(0, item);
+    if (history.length > 200) history.removeRange(200, history.length);
+  }
+
+  String _cleanAlias(Object? raw) {
+    if (raw is! String || raw.trim().isEmpty) return 'Urządzenie';
+    final alias = raw.trim();
+    return alias.length > 60 ? alias.substring(0, 60) : alias;
+  }
+
+  static String _preview(String text) {
+    final oneLine = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return oneLine.length > 80 ? '${oneLine.substring(0, 80)}…' : oneLine;
+  }
+
+  static String _describe(Object e) {
+    if (e is PrzesylException) return e.message;
+    if (e is SocketException || e is HttpException) {
+      return 'Połączenie przerwane.';
+    }
+    if (e is HandshakeException) return 'Certyfikat drugiego urządzenia się nie zgadza.';
+    if (e is FileSystemException) return 'Błąd zapisu/odczytu pliku: ${e.message}';
+    return e.toString();
+  }
+}
+
+class _HttpStatusException extends PrzesylException {
+  _HttpStatusException(this.status, this.error) : super('Błąd drugiego urządzenia ($status${error != null ? ', $error' : ''}).');
+  final int status;
+  final String? error;
+}

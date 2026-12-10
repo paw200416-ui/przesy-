@@ -1,0 +1,270 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../app_state.dart';
+import '../core/models.dart';
+import 'device_panel.dart';
+import 'dialogs.dart';
+import 'util.dart';
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key, required this.state});
+  final AppState state;
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  StreamSubscription<TransferItem>? _received;
+
+  AppState get state => widget.state;
+
+  @override
+  void initState() {
+    super.initState();
+    _received = state.received.listen(_onReceived);
+  }
+
+  @override
+  void dispose() {
+    _received?.cancel();
+    super.dispose();
+  }
+
+  void _onReceived(TransferItem item) {
+    if (!mounted) return;
+    final what = item.kind == TransferKind.text ? 'tekst' : 'plik „${item.title}”';
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('Odebrano $what od ${item.deviceAlias}'),
+      action: SnackBarAction(label: 'Pokaż', onPressed: () => state.select(item.deviceId)),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: state,
+      builder: (context, _) {
+        if (state.startupError != null) {
+          return Scaffold(
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text('Nie udało się uruchomić aplikacji:\n${state.startupError}', textAlign: TextAlign.center),
+              ),
+            ),
+          );
+        }
+        if (!state.ready) {
+          return const Scaffold(
+            body: Center(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 16),
+                Text('Uruchamianie… (za pierwszym razem tworzę klucze szyfrowania)'),
+              ]),
+            ),
+          );
+        }
+        return LayoutBuilder(builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 760;
+          final selected = state.selectedDevice;
+          if (wide) {
+            return Scaffold(
+              body: Row(children: [
+                SizedBox(width: 300, child: DeviceList(state: state)),
+                const VerticalDivider(width: 1),
+                Expanded(
+                  child: selected == null
+                      ? const _EmptyPanel()
+                      : DevicePanel(key: ValueKey(selected.id), state: state, device: selected),
+                ),
+              ]),
+            );
+          }
+          if (selected != null) {
+            return PopScope(
+              canPop: false,
+              onPopInvokedWithResult: (didPop, _) => state.select(null),
+              child: Scaffold(
+                appBar: AppBar(
+                  leading: BackButton(onPressed: () => state.select(null)),
+                  title: Text(selected.alias),
+                ),
+                body: DevicePanel(key: ValueKey(selected.id), state: state, device: selected, showHeader: false),
+              ),
+            );
+          }
+          return Scaffold(body: SafeArea(child: DeviceList(state: state)));
+        });
+      },
+    );
+  }
+}
+
+class _EmptyPanel extends StatelessWidget {
+  const _EmptyPanel();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.devices, size: 64, color: theme.colorScheme.primary),
+          const SizedBox(height: 16),
+          Text('Wybierz urządzenie z listy', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          const Text(
+            'Pierwszy raz? Na jednym urządzeniu kliknij „Pokaż kod”,\n'
+            'a na drugim wybierz je z listy „W pobliżu” i wpisz kod.',
+            textAlign: TextAlign.center,
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+class DeviceList extends StatelessWidget {
+  const DeviceList({super.key, required this.state});
+  final AppState state;
+
+  Future<void> _rename(BuildContext context) async {
+    final alias = await showDialog<String>(
+      context: context,
+      builder: (_) => RenameDialog(current: state.node!.identity.alias),
+    );
+    if (alias != null) await state.rename(alias);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final node = state.node!;
+    final paired = state.pairedDevices;
+    final nearby = state.unpairedNearby;
+    return ListView(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+          child: Row(children: [
+            Expanded(child: Text('Przesył', style: theme.textTheme.headlineSmall)),
+            IconButton(
+              tooltip: 'Szukaj urządzeń ponownie',
+              icon: const Icon(Icons.refresh),
+              onPressed: () {
+                state.discovery?.refresh();
+                state.refreshLocalAddresses();
+              },
+            ),
+          ]),
+        ),
+        ListTile(
+          leading: const Icon(Icons.computer),
+          title: Text(node.identity.alias),
+          subtitle: Text('To urządzenie · ${state.localAddresses.isEmpty ? 'brak sieci' : state.localAddresses.first}'),
+          trailing: IconButton(
+            tooltip: 'Zmień nazwę',
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: () => _rename(context),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: FilledButton.tonalIcon(
+            icon: const Icon(Icons.pin_outlined),
+            label: const Text('Pokaż kod parowania'),
+            onPressed: () => showDialog<bool>(context: context, builder: (_) => ShowCodeDialog(state: state)),
+          ),
+        ),
+        const Divider(),
+        _Header('Moje urządzenia'),
+        if (paired.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text('Brak sparowanych urządzeń.'),
+          ),
+        for (final d in paired)
+          ListTile(
+            selected: d.id == state.selectedDeviceId,
+            leading: _PlatformIcon(d.platform, online: state.isOnline(d.id)),
+            title: Text(d.alias),
+            subtitle: Text('${platformLabel(d.platform)} · ${state.isOnline(d.id) ? 'w sieci' : 'niewidoczne'}'),
+            onTap: () => state.select(d.id),
+          ),
+        const Divider(),
+        _Header('W pobliżu'),
+        if (nearby.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text('Szukam urządzeń z Przesyłem w tej sieci…'),
+          ),
+        for (final d in nearby)
+          ListTile(
+            leading: _PlatformIcon(d.platform, online: true),
+            title: Text(d.alias),
+            subtitle: Text(platformLabel(d.platform)),
+            trailing: TextButton(
+              child: const Text('Paruj'),
+              onPressed: () => showDialog<bool>(
+                context: context,
+                builder: (_) => EnterCodeDialog(state: state, host: d.host, port: d.port, alias: d.alias),
+              ),
+            ),
+          ),
+        if (state.discovery?.lastError != null)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(state.discovery!.lastError!, style: TextStyle(color: theme.colorScheme.error)),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              icon: const Icon(Icons.lan_outlined),
+              label: const Text('Paruj przez adres IP'),
+              onPressed: () => showDialog<bool>(context: context, builder: (_) => EnterCodeDialog(state: state)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Header extends StatelessWidget {
+  const _Header(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: Text(text, style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.primary)),
+      );
+}
+
+class _PlatformIcon extends StatelessWidget {
+  const _PlatformIcon(this.platform, {required this.online});
+  final String platform;
+  final bool online;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = switch (platform) {
+      'ios' || 'android' => Icons.smartphone,
+      'macos' => Icons.laptop_mac,
+      _ => Icons.desktop_windows,
+    };
+    return Badge(
+      backgroundColor: online ? Colors.green : Colors.grey,
+      smallSize: 10,
+      child: Icon(icon),
+    );
+  }
+}

@@ -1,0 +1,36 @@
+# Przesył
+
+Przesyłanie plików, zdjęć i tekstu między Twoimi urządzeniami w tej samej sieci
+(Mac ⇄ Windows, później iPhone i Android). Bez kont: urządzenia łączysz raz,
+6-cyfrowym kodem. Całe połączenie jest szyfrowane (TLS z przypiętymi certyfikatami).
+
+Plan projektu: [PLAN.md](PLAN.md).
+
+## Jak używać
+1. Uruchom Przesył na obu urządzeniach (w tej samej sieci Wi‑Fi/LAN).
+2. Na urządzeniu A kliknij **Pokaż kod parowania**.
+3. Na urządzeniu B znajdź A w sekcji **W pobliżu**, kliknij **Paruj** i wpisz kod.
+   (Jeśli A się nie pojawia, użyj **Paruj przez adres IP**: adres jest w oknie z kodem.)
+4. Wybierz urządzenie z listy i przeciągnij pliki albo wpisz tekst.
+
+Odebrane pliki trafiają do `Pobrane/Przesyl`.
+
+## Budowanie
+Wymaga Fluttera 3.50 lub nowszego.
+
+```bash
+flutter pub get
+flutter test            # testy rdzenia (parowanie, przesyłanie, bezpieczeństwo)
+flutter run -d macos    # uruchomienie na Macu
+flutter build macos     # wersja do zainstalowania: build/macos/Build/Products/Release/Przesyl.app
+flutter build windows   # na komputerze z Windows: build/windows/x64/runner/Release/
+```
+
+## Budowa kodu
+- `lib/core/` — protokół, tożsamość/certyfikaty, serwer i klient (czysty Dart, testowany w `test/`).
+- `lib/services/discovery.dart` — wyszukiwanie urządzeń przez Bonjour/mDNS.
+- `lib/app_state.dart` — stan aplikacji.
+- `lib/ui/` — interfejs.
+
+Inspiracja: [LocalSend](https://github.com/localsend/localsend) (pomysł na wykrywanie
+w sieci i HTTPS). Kod Przesyłu jest napisany od zera.

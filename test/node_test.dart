@@ -1,0 +1,188 @@
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:przesyl/core/identity.dart';
+import 'package:przesyl/core/models.dart';
+import 'package:przesyl/core/node.dart';
+import 'package:przesyl/core/protocol.dart';
+
+Future<PrzesylNode> makeNode(Directory root, String name) async {
+  final dataDir = Directory(p.join(root.path, name, 'data'));
+  await dataDir.create(recursive: true);
+  final identity = await loadOrCreateIdentity(dataDir, alias: name);
+  final node = PrzesylNode(
+    identity: identity,
+    dataDir: dataDir,
+    downloadDir: Directory(p.join(root.path, name, 'downloads')),
+    platform: 'test',
+    preferredPort: 0,
+  );
+  await node.start();
+  return node;
+}
+
+void main() {
+  late Directory root;
+  late PrzesylNode mac;
+  late PrzesylNode pc;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('przesyl_test');
+    mac = await makeNode(root, 'mac');
+    pc = await makeNode(root, 'pc');
+  });
+
+  tearDown(() async {
+    await mac.stop();
+    await pc.stop();
+    await root.delete(recursive: true);
+  });
+
+  Future<void> pair() async {
+    final code = pc.startPairing().code;
+    await mac.pairWith(host: '127.0.0.1', port: pc.port, code: code);
+  }
+
+  test('parowanie poprawnym kodem zapisuje urządzenie po obu stronach', () async {
+    await pair();
+    expect(mac.paired.keys, [pc.identity.id]);
+    expect(pc.paired.keys, [mac.identity.id]);
+    expect(mac.paired[pc.identity.id]!.fingerprint, pc.identity.fingerprint);
+    expect(pc.paired[mac.identity.id]!.fingerprint, mac.identity.fingerprint);
+    expect(pc.pairCode, isNull, reason: 'kod jest jednorazowy');
+  });
+
+  test('zły kod jest odrzucany, a po 5 próbach kod wygasa', () async {
+    final code = pc.startPairing().code;
+    final wrong = code == '000000' ? '111111' : '000000';
+    for (var i = 0; i < Protocol.maxPairAttempts; i++) {
+      await expectLater(
+        mac.pairWith(host: '127.0.0.1', port: pc.port, code: wrong),
+        throwsA(isA<PrzesylException>().having((e) => e.message, 'message', 'Nieprawidłowy kod.')),
+      );
+    }
+    expect(pc.pairCode, isNull);
+    await expectLater(
+      mac.pairWith(host: '127.0.0.1', port: pc.port, code: code),
+      throwsA(isA<PrzesylException>()),
+    );
+    expect(mac.paired, isEmpty);
+    expect(pc.paired, isEmpty);
+  });
+
+  test('parowanie bez aktywnego kodu się nie udaje', () async {
+    await expectLater(
+      mac.pairWith(host: '127.0.0.1', port: pc.port, code: '123456'),
+      throwsA(isA<PrzesylException>()),
+    );
+  });
+
+  test('tekst w obie strony (z polskimi znakami)', () async {
+    await pair();
+    final onPc = pc.received.first;
+    await mac.sendText(pc.identity.id, 'Zażółć gęślą jaźń');
+    expect((await onPc).text, 'Zażółć gęślą jaźń');
+
+    final onMac = mac.received.first;
+    await pc.sendText(mac.identity.id, 'odpowiedź z PC');
+    expect((await onMac).text, 'odpowiedź z PC');
+  });
+
+  test('plik 5 MB dociera bez zmian, kolizja nazw dostaje (1)', () async {
+    await pair();
+    final rnd = Random(42);
+    final bytes = List<int>.generate(5 * 1024 * 1024, (_) => rnd.nextInt(256));
+    final src = File(p.join(root.path, 'Raport końcowy.pdf'));
+    await src.writeAsBytes(bytes);
+
+    await mac.sendFile(pc.identity.id, src.path);
+    await mac.sendFile(pc.identity.id, src.path);
+
+    final first = File(p.join(pc.downloadDir.path, 'Raport końcowy.pdf'));
+    final second = File(p.join(pc.downloadDir.path, 'Raport końcowy (1).pdf'));
+    expect(await first.readAsBytes(), bytes);
+    expect(await second.readAsBytes(), bytes);
+    final leftovers = pc.downloadDir.listSync().where((e) => e.path.endsWith('.przesyl-part'));
+    expect(leftovers, isEmpty);
+    expect(mac.history.first.status, TransferStatus.done);
+  });
+
+  test('pusty plik też działa', () async {
+    await pair();
+    final src = File(p.join(root.path, 'pusty.txt'));
+    await src.writeAsBytes([]);
+    await pc.sendFile(mac.identity.id, src.path);
+    expect(await File(p.join(mac.downloadDir.path, 'pusty.txt')).length(), 0);
+  });
+
+  test('niesparowane urządzenie z cudzym tokenem jest odrzucane', () async {
+    await pair();
+    final intruder = await makeNode(root, 'intruz');
+    try {
+      // Intruz kopiuje wpis z poprawnym id Maca, ale bez prawdziwego tokenu.
+      final real = mac.paired[pc.identity.id]!;
+      intruder.paired[pc.identity.id] = PairedDevice(
+        id: real.id,
+        alias: real.alias,
+        platform: real.platform,
+        fingerprint: real.fingerprint,
+        outToken: newToken(),
+        inToken: newToken(),
+        lastHost: '127.0.0.1',
+        lastPort: pc.port,
+      );
+      await expectLater(
+        intruder.sendText(pc.identity.id, 'atak'),
+        throwsA(isA<PrzesylException>().having((e) => e.message, 'message', contains('nie rozpoznaje'))),
+      );
+    } finally {
+      await intruder.stop();
+    }
+  });
+
+  test('podmieniony certyfikat po drugiej stronie jest wykrywany', () async {
+    await pair();
+    final impostor = await makeNode(root, 'podszywacz');
+    try {
+      final device = mac.paired[pc.identity.id]!;
+      device.lastPort = impostor.port; // ruch trafia do kogoś innego
+      await expectLater(
+        mac.sendText(pc.identity.id, 'tajne'),
+        throwsA(isA<PrzesylException>().having((e) => e.message, 'message', contains('Certyfikat'))),
+      );
+    } finally {
+      await impostor.stop();
+    }
+  });
+
+  test('usunięcie parowania działa po obu stronach', () async {
+    await pair();
+    await mac.unpair(pc.identity.id);
+    expect(mac.paired, isEmpty);
+    expect(pc.paired, isEmpty);
+  });
+
+  test('parowanie przetrwa ponowne uruchomienie', () async {
+    await pair();
+    await pc.stop();
+    pc = await makeNode(root, 'pc');
+    mac.paired[pc.identity.id]!.lastPort = pc.port;
+    final onPc = pc.received.first;
+    await mac.sendText(pc.identity.id, 'po restarcie');
+    expect((await onPc).text, 'po restarcie');
+  });
+
+  group('sanitizeFileName', () {
+    test('usuwa ścieżki i niedozwolone znaki', () {
+      expect(sanitizeFileName('../../etc/passwd'), 'passwd');
+      expect(sanitizeFileName(r'C:\Users\x\a.txt'), 'a.txt');
+      expect(sanitizeFileName('a<b>c:d?.txt'), 'a_b_c_d_.txt');
+      expect(sanitizeFileName('CON.txt'), '_CON.txt');
+      expect(sanitizeFileName('plik. '), 'plik');
+      expect(sanitizeFileName('..'), 'plik');
+      expect(sanitizeFileName('zdjęcie ąę.jpg'), 'zdjęcie ąę.jpg');
+    });
+  });
+}

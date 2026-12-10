@@ -1,0 +1,106 @@
+/// Urządzenie sparowane z tym komputerem/telefonem.
+class PairedDevice {
+  PairedDevice({
+    required this.id,
+    required this.alias,
+    required this.platform,
+    required this.fingerprint,
+    required this.outToken,
+    required this.inToken,
+    this.lastHost,
+    this.lastPort,
+  });
+
+  final String id;
+  String alias;
+  String platform;
+
+  /// Odcisk certyfikatu TLS drugiej strony (pinning).
+  final String fingerprint;
+
+  /// Token, którym przedstawiamy się temu urządzeniu (wydało go ono).
+  final String outToken;
+
+  /// Token, którego to urządzenie używa wobec nas (wydaliśmy go my).
+  final String inToken;
+
+  String? lastHost;
+  int? lastPort;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'alias': alias,
+        'platform': platform,
+        'fingerprint': fingerprint,
+        'outToken': outToken,
+        'inToken': inToken,
+        'lastHost': lastHost,
+        'lastPort': lastPort,
+      };
+
+  factory PairedDevice.fromJson(Map<String, dynamic> json) => PairedDevice(
+        id: json['id'] as String,
+        alias: json['alias'] as String,
+        platform: json['platform'] as String? ?? '',
+        fingerprint: json['fingerprint'] as String,
+        outToken: json['outToken'] as String,
+        inToken: json['inToken'] as String,
+        lastHost: json['lastHost'] as String?,
+        lastPort: json['lastPort'] as int?,
+      );
+}
+
+/// Urządzenie widoczne w sieci (z mDNS), sparowane lub nie.
+class NearbyDevice {
+  NearbyDevice({
+    required this.id,
+    required this.alias,
+    required this.platform,
+    required this.host,
+    required this.port,
+  });
+
+  final String id;
+  final String alias;
+  final String platform;
+  final String host;
+  final int port;
+}
+
+enum TransferDirection { incoming, outgoing }
+
+enum TransferKind { file, text }
+
+enum TransferStatus { inProgress, done, failed }
+
+/// Wpis w historii przesyłania.
+class TransferItem {
+  TransferItem({
+    required this.direction,
+    required this.kind,
+    required this.deviceId,
+    required this.deviceAlias,
+    required this.title,
+    this.size = 0,
+    this.path,
+    this.text,
+  }) : time = DateTime.now();
+
+  final TransferDirection direction;
+  final TransferKind kind;
+  final String deviceId;
+  final String deviceAlias;
+
+  /// Nazwa pliku albo początek tekstu.
+  final String title;
+  final int size;
+  String? path;
+  final String? text;
+  final DateTime time;
+
+  int transferred = 0;
+  TransferStatus status = TransferStatus.inProgress;
+  String? error;
+
+  double get progress => size <= 0 ? 0 : (transferred / size).clamp(0, 1).toDouble();
+}
