@@ -39,7 +39,9 @@ class DesktopShell with WindowListener, TrayListener {
       trayManager.addListener(this);
 
       _ready = true;
-      await _initNotifications();
+      // Nie czekamy: na Macu pierwsze uruchomienie pyta o zgodę na
+      // powiadomienia i nie może to wstrzymywać startu aplikacji.
+      unawaited(_initNotifications());
 
       if (startHidden) {
         _toldAboutTray = true;
