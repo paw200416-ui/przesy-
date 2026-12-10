@@ -20,6 +20,11 @@ Tego samego używa LocalSend, więc łatwo podglądać rozwiązania.
 4. **Automatyczna synchronizacja folderów.** Wybrane foldery na Macu i PC (na iPhonie folder aplikacji w Plikach), plus powiadomienia, historia i autostart.
 Android później, na tej samej bazie kodu.
 
+## Kolejność dalej (ustalona 10.12)
+1. Test na Windowsie (Mac ↔ Windows ↔ iPhone), gdy będzie dostęp do PC.
+2. Synchronizacja folderów (punkt 4 planu).
+3. Dopracowanie: podpowiedź w aplikacji, gdy powiadomienia są wyłączone; wysyłanie kilku plików naraz z iPhone'a; drobne poprawki wyglądu.
+
 ## Inspiracja: LocalSend
 Co możemy wziąć:
 - Pomysł na protokół: wykrywanie urządzeń w sieci (multicast) i przesyłanie przez HTTPS.
