@@ -25,6 +25,14 @@ a po chwili można go wkleić na innym sparowanym urządzeniu w tej samej sieci.
 schowek, gdy aplikacja jest otwarta, a swój wysyła przyciskiem „Wyślij mój schowek”
 (iOS nie pozwala czytać schowka w tle).
 
+## Praca w tle i skrzynka nadawcza
+- **Mac/PC:** zamknięcie okna chowa Przesył do paska menu (macOS) lub zasobnika obok zegara
+  (Windows). Aplikacja uruchamia się z komputerem (przełącznik „Uruchamiaj z komputerem”)
+  i pokazuje powiadomienia o odebranych wiadomościach.
+- **Skrzynka nadawcza:** wiadomości i pliki do niedostępnego urządzenia (np. zamkniętej
+  aplikacji na iPhonie) czekają z oznaczeniem „czeka na dostarczenie” i dochodzą same, gdy
+  urządzenie się pojawi. iPhone po otwarciu aplikacji od razu daje znać, że jest dostępny.
+
 ## Budowanie
 Wymaga Fluttera 3.50 lub nowszego.
 

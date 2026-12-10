@@ -31,6 +31,10 @@ class Protocol {
   static const String pathText = '/api/v1/text';
   static const String pathFile = '/api/v1/file';
   static const String pathClipboard = '/api/v1/clipboard';
+  static const String pathHello = '/api/v1/hello';
+
+  /// Co ile próbujemy dostarczyć zaległe wiadomości.
+  static const Duration outboxRetry = Duration(seconds: 20);
 
   /// Maksymalny rozmiar schowka (bajty UTF-8).
   static const int maxClipboardBytes = 1024 * 1024;

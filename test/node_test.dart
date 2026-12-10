@@ -226,6 +226,45 @@ void main() {
     expect(pc.history.single.direction, TransferDirection.incoming);
   });
 
+  test('wiadomość do wyłączonego urządzenia czeka i dochodzi po jego powrocie', () async {
+    await pair();
+    await pc.stop();
+    // Nie rzuca błędu: wiadomość czeka w skrzynce.
+    await mac.sendText(pc.identity.id, 'czekam na Ciebie');
+    final src = File(p.join(root.path, 'zdjecie.jpg'))..writeAsBytesSync(List.filled(1000, 7));
+    await mac.sendFile(pc.identity.id, src.path);
+    expect(mac.history.map((h) => h.status), everyElement(TransferStatus.pending));
+    expect(mac.pendingCount(pc.identity.id), 2);
+
+    // PC wraca (na innym porcie) i daje znać, że jest.
+    pc = await makeNode(root, 'pc');
+    final received = pc.received.take(2).toList();
+    await pc.sayHello();
+    final items = await received.timeout(const Duration(seconds: 10));
+    expect(items.first.text, 'czekam na Ciebie', reason: 'kolejność zachowana');
+    expect(items.last.title, 'zdjecie.jpg');
+    // Odbiorca zgłasza odbiór chwilę przed odpowiedzią do nadawcy.
+    for (var i = 0; i < 50 && mac.history.any((h) => h.status != TransferStatus.done); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(mac.pendingCount(pc.identity.id), 0);
+    expect(mac.history.map((h) => h.status), everyElement(TransferStatus.done));
+  });
+
+  test('skrzynka przetrwa ponowne uruchomienie nadawcy', () async {
+    await pair();
+    await pc.stop();
+    await mac.sendText(pc.identity.id, 'zaległa');
+    await mac.stop();
+    mac = await makeNode(root, 'mac');
+    expect(mac.pendingCount(pc.identity.id), 1);
+    pc = await makeNode(root, 'pc');
+    final got = pc.received.first;
+    mac.paired[pc.identity.id]!.lastPort = pc.port;
+    await mac.flushOutbox(pc.identity.id);
+    expect((await got).text, 'zaległa');
+  });
+
   group('sanitizeFileName', () {
     test('usuwa ścieżki i niedozwolone znaki', () {
       expect(sanitizeFileName('../../etc/passwd'), 'passwd');

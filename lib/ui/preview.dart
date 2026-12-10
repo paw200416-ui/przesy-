@@ -133,8 +133,10 @@ class MessageBubble extends StatelessWidget {
       status = '$time · ${formatBytes(item.transferred)} / ${formatBytes(item.size)}';
     } else if (_incomingFile) {
       status = '$time · ${item.discarded ? 'usunięto' : item.saved ? 'zapisano' : 'tylko podgląd'}';
+    } else if (item.status == TransferStatus.pending) {
+      status = '$time · ⏳ czeka na dostarczenie';
     } else if (_outgoing && item.status == TransferStatus.done) {
-      status = '$time · ✓';
+      status = '$time · ✓ dostarczono';
     }
     content.add(Padding(
       padding: const EdgeInsets.only(top: 4),
@@ -166,7 +168,11 @@ class MessageBubble extends StatelessWidget {
               child: Container(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
                 decoration: BoxDecoration(
-                  color: failed && _outgoing ? scheme.error : bg,
+                  color: failed && _outgoing
+                      ? scheme.error
+                      : item.status == TransferStatus.pending
+                          ? bg.withValues(alpha: 0.6)
+                          : bg,
                   borderRadius: BorderRadius.only(
                     topLeft: const Radius.circular(18),
                     topRight: const Radius.circular(18),

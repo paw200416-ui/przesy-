@@ -71,7 +71,8 @@ enum TransferDirection { incoming, outgoing }
 
 enum TransferKind { file, text, clipboard }
 
-enum TransferStatus { inProgress, done, failed }
+/// pending = czeka w skrzynce nadawczej, aż urządzenie będzie dostępne.
+enum TransferStatus { inProgress, pending, done, failed }
 
 /// Wiadomość w rozmowie z urządzeniem (tekst, schowek albo plik).
 class TransferItem {

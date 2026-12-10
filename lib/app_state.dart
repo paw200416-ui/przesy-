@@ -13,7 +13,9 @@ import 'core/identity.dart';
 import 'core/models.dart';
 import 'core/node.dart';
 import 'core/protocol.dart';
+import 'services/autostart.dart';
 import 'services/clipboard_sync.dart';
+import 'services/desktop_shell.dart';
 import 'services/discovery.dart';
 
 /// Stan całej aplikacji dla interfejsu.
@@ -47,7 +49,20 @@ class AppState extends ChangeNotifier {
         platform: Platform.operatingSystem,
       );
       await node.start();
-      final discovery = DiscoveryService(selfId: identity.id, onChanged: notifyListeners);
+      late final DiscoveryService discovery;
+      discovery = DiscoveryService(
+        selfId: identity.id,
+        onChanged: () {
+          // Sparowane urządzenie pojawiło się w sieci: dostarczamy zaległe.
+          for (final nearby in discovery.devices.values) {
+            if (!node.paired.containsKey(nearby.id)) continue;
+            if (node.pendingCount(nearby.id) > 0) unawaited(node.flushOutbox(nearby.id));
+            // Druga strona zmieniła nazwę (albo była to stara nazwa „localhost”).
+            unawaited(node.updateAlias(nearby.id, nearby.alias));
+          }
+          notifyListeners();
+        },
+      );
       node.resolveAddress = (id) {
         final nearby = discovery.devices[id];
         return nearby == null ? null : (host: nearby.host, port: nearby.port);
@@ -60,12 +75,19 @@ class AppState extends ChangeNotifier {
           } catch (_) {}
         }
         _received.add(item);
+        await _notifyIfInBackground(
+          'Przesył: ${item.deviceAlias}',
+          item.kind == TransferKind.file ? '📎 ${item.title}' : (item.text ?? ''),
+        );
       });
       this.node = node;
       this.discovery = discovery;
       notifyListeners();
       await discovery.start(alias: identity.alias, port: node.port, platform: node.platform);
       await _applyClipboardSetting();
+      // Odświeżamy wpis autostartu (ścieżka do aplikacji mogła się zmienić).
+      if (Autostart.supported) await Autostart.setEnabled(autoStart);
+      unawaited(node.sayHello());
       await refreshLocalAddresses();
     } catch (e) {
       startupError = e.toString();
@@ -102,6 +124,7 @@ class AppState extends ChangeNotifier {
         final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
         autoSave = json['autoSave'] == true;
         clipboardSync = json['clipboardSync'] != false;
+        autoStart = json['autoStart'] != false;
       }
     } catch (_) {}
   }
@@ -110,13 +133,41 @@ class AppState extends ChangeNotifier {
     final dir = _dataDir;
     if (dir == null) return;
     await File(p.join(dir.path, 'settings.json'))
-        .writeAsString(jsonEncode({'autoSave': autoSave, 'clipboardSync': clipboardSync}));
+        .writeAsString(jsonEncode({'autoSave': autoSave, 'clipboardSync': clipboardSync, 'autoStart': autoStart}));
   }
 
   Future<void> setAutoSave(bool value) async {
     autoSave = value;
     notifyListeners();
     await _saveSettings();
+  }
+
+  // ------------------------------------------------- praca w tle (komputer)
+
+  /// Czy uruchamiać Przesył razem z komputerem (domyślnie tak).
+  bool autoStart = true;
+
+  Future<void> setAutoStart(bool value) async {
+    autoStart = value;
+    notifyListeners();
+    await _saveSettings();
+    await Autostart.setEnabled(value);
+  }
+
+  Future<void> _notifyIfInBackground(String title, String body) async {
+    if (!isDesktopPlatform) return;
+    if (await DesktopShell.instance.isActive()) return;
+    final short = body.length > 120 ? '${body.substring(0, 120)}…' : body;
+    await DesktopShell.instance.notify(title, short);
+  }
+
+  static bool get isDesktopPlatform => Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+
+  /// Porządne zamknięcie (zapis historii) przed wyjściem z aplikacji.
+  Future<void> shutdown() async {
+    await _clipboard?.stop();
+    await discovery?.stop();
+    await node?.stop();
   }
 
   // ------------------------------------------------------ wspólny schowek
@@ -149,6 +200,7 @@ class AppState extends ChangeNotifier {
         onReceived: (id, text) {
           final alias = n.paired[id]?.alias ?? 'urządzenia';
           if (!_clipboardReceived.isClosed) _clipboardReceived.add((deviceAlias: alias, text: text));
+          unawaited(_notifyIfInBackground('Schowek z: $alias', text));
         },
       );
       await _clipboard!.start();
@@ -248,6 +300,7 @@ class AppState extends ChangeNotifier {
       await d.startBroadcast(alias: n.identity.alias, port: n.port, platform: n.platform);
       await d.refresh();
       await refreshLocalAddresses();
+      unawaited(n.sayHello());
     } catch (e) {
       startupError = e.toString();
       notifyListeners();

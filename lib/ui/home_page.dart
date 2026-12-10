@@ -250,6 +250,13 @@ class DeviceList extends StatelessWidget {
               },
             ),
           ),
+        if (isDesktop)
+          SwitchListTile(
+            title: const Text('Uruchamiaj z komputerem'),
+            subtitle: const Text('Działa w tle i odbiera wiadomości, także przy zamkniętym oknie'),
+            value: state.autoStart,
+            onChanged: state.setAutoStart,
+          ),
         SwitchListTile(
           title: const Text('Zapisuj odebrane pliki od razu'),
           subtitle: Text(state.autoSave
@@ -270,7 +277,8 @@ class DeviceList extends StatelessWidget {
             selected: d.id == state.selectedDeviceId,
             leading: _PlatformIcon(d.platform, online: state.isOnline(d.id)),
             title: Text(d.alias),
-            subtitle: Text('${platformLabel(d.platform)} · ${state.isOnline(d.id) ? 'w sieci' : 'niewidoczne'}'),
+            subtitle: Text('${platformLabel(d.platform)} · ${state.isOnline(d.id) ? 'w sieci' : 'niewidoczne'}'
+                '${node.pendingCount(d.id) > 0 ? ' · czeka: ${node.pendingCount(d.id)}' : ''}'),
             onTap: () => state.select(d.id),
           ),
         const Divider(),

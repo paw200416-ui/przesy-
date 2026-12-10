@@ -11,8 +11,11 @@ import 'protocol.dart';
 
 /// Błąd zrozumiały dla użytkownika.
 class PrzesylException implements Exception {
-  PrzesylException(this.message);
+  PrzesylException(this.message, {this.retryable = false});
   final String message;
+
+  /// Błąd chwilowy (urządzenie niedostępne): wiadomość czeka w skrzynce.
+  final bool retryable;
   @override
   String toString() => message;
 }
@@ -92,6 +95,7 @@ class PrzesylNode {
     }
     _boundPort = _server!.port;
     _server!.listen(_handle, onError: (_) {});
+    _outboxTimer = Timer.periodic(Protocol.outboxRetry, (_) => _flushAll());
   }
 
   Future<HttpServer?> _bind(SecurityContext context, int port) async {
@@ -135,6 +139,7 @@ class PrzesylNode {
   Future<void> debugKillServerSocket() async => _server?.close(force: true);
 
   Future<void> stop() async {
+    _outboxTimer?.cancel();
     await saveHistoryNow();
     await _server?.close(force: true);
     _server = null;
@@ -183,8 +188,13 @@ class PrzesylNode {
         final item = TransferItem.fromJson(entry as Map<String, dynamic>);
         if (item == null) continue;
         if (item.status == TransferStatus.inProgress) {
-          item.status = TransferStatus.failed;
-          item.error = 'Przerwano (aplikacja została zamknięta).';
+          if (item.direction == TransferDirection.outgoing && item.kind != TransferKind.clipboard) {
+            item.status = TransferStatus.pending;
+            item.transferred = 0;
+          } else {
+            item.status = TransferStatus.failed;
+            item.error = 'Przerwano (aplikacja została zamknięta).';
+          }
         }
         // Niezapisane pliki z poprzedniego uruchomienia już nie istnieją.
         if (item.kind == TransferKind.file &&
@@ -313,6 +323,16 @@ class PrzesylNode {
     return device;
   }
 
+  /// Aktualizuje nazwę sparowanego urządzenia (np. gdy ją zmieniło).
+  Future<void> updateAlias(String deviceId, String alias) async {
+    final device = paired[deviceId];
+    alias = alias.trim();
+    if (device == null || alias.isEmpty || device.alias == alias) return;
+    device.alias = alias.length > 60 ? alias.substring(0, 60) : alias;
+    await _savePaired();
+    _notify();
+  }
+
   /// Usuwa parowanie (i próbuje powiadomić drugą stronę).
   Future<void> unpair(String deviceId) async {
     final device = paired[deviceId];
@@ -337,6 +357,8 @@ class PrzesylNode {
 
   // ------------------------------------------------------------- wysyłanie
 
+  /// Wysyła tekst. Gdy urządzenie jest niedostępne, wiadomość czeka
+  /// w skrzynce nadawczej i dotrze sama, gdy urządzenie się pojawi.
   Future<void> sendText(String deviceId, String text) async {
     final device = _requirePaired(deviceId);
     final item = TransferItem(
@@ -349,27 +371,13 @@ class PrzesylNode {
       size: utf8.encode(text).length,
     );
     _addHistory(item);
-    try {
-      if (item.size > Protocol.maxTextBytes) {
-        throw PrzesylException('Tekst jest za długi (maks. 10 MB). Wyślij go jako plik.');
-      }
-      final address = _addressOf(device);
-      await _jsonRequest(
-        'POST',
-        _uri(address.host, address.port, Protocol.pathText),
-        expectedFingerprint: device.fingerprint,
-        headers: _authHeaders(device),
-        body: {'text': text},
-      );
-      item.transferred = item.size;
-      item.status = TransferStatus.done;
-    } catch (e) {
+    if (item.size > Protocol.maxTextBytes) {
       item.status = TransferStatus.failed;
-      item.error = _describe(e);
-      rethrow;
-    } finally {
+      item.error = 'Tekst jest za długi (maks. 10 MB). Wyślij go jako plik.';
       _notify();
+      throw PrzesylException(item.error!);
     }
+    await _deliver(item, rethrowPermanent: true);
   }
 
   /// Wysyła schowek (bez wpisu w historii). Krótki limit czasu, bo to
@@ -400,10 +408,10 @@ class PrzesylNode {
     _notify();
   }
 
+  /// Wysyła plik (z tą samą skrzynką nadawczą co tekst).
   Future<void> sendFile(String deviceId, String path) async {
     final device = _requirePaired(deviceId);
-    final file = File(path);
-    final size = await file.length();
+    final size = await File(path).length();
     final item = TransferItem(
       direction: TransferDirection.outgoing,
       kind: TransferKind.file,
@@ -414,12 +422,131 @@ class PrzesylNode {
       path: path,
     );
     _addHistory(item);
+    await _deliver(item, rethrowPermanent: true);
+  }
+
+  // ------------------------------------------------------- skrzynka nadawcza
+
+  final Set<String> _flushing = {};
+  Timer? _outboxTimer;
+
+  /// Liczba wiadomości czekających na dostarczenie do urządzenia.
+  int pendingCount(String deviceId) => history
+      .where((h) => h.deviceId == deviceId && h.status == TransferStatus.pending)
+      .length;
+
+  /// Próbuje dostarczyć zaległe wiadomości do urządzenia, od najstarszej.
+  /// Przerywa przy pierwszej, która nadal nie dochodzi.
+  Future<void> flushOutbox(String deviceId) async {
+    if (_server == null || !_flushing.add(deviceId)) return;
+    try {
+      final pending = history.reversed
+          .where((h) => h.deviceId == deviceId && h.status == TransferStatus.pending)
+          .toList();
+      for (final item in pending) {
+        await _deliver(item, rethrowPermanent: false);
+        if (item.status == TransferStatus.pending) break;
+      }
+    } finally {
+      _flushing.remove(deviceId);
+    }
+  }
+
+  void _flushAll() {
+    final ids = {
+      for (final h in history)
+        if (h.status == TransferStatus.pending) h.deviceId,
+    };
+    for (final id in ids) {
+      unawaited(flushOutbox(id));
+    }
+  }
+
+  /// Daje znać sparowanym urządzeniom, że jesteśmy dostępni (np. po
+  /// otwarciu aplikacji na iPhonie), żeby wysłały nam zaległe wiadomości.
+  Future<void> sayHello() async {
+    await Future.wait(paired.values.map((device) async {
+      try {
+        final address = _addressOf(device);
+        await _jsonRequest(
+          'POST',
+          _uri(address.host, address.port, Protocol.pathHello),
+          expectedFingerprint: device.fingerprint,
+          headers: _authHeaders(device),
+          body: const {},
+          timeout: const Duration(seconds: 4),
+        );
+      } catch (_) {}
+    }));
+    _flushAll();
+  }
+
+  Future<void> _deliver(TransferItem item, {required bool rethrowPermanent}) async {
+    final device = paired[item.deviceId];
+    if (device == null) {
+      item.status = TransferStatus.failed;
+      item.error = 'Urządzenie nie jest już sparowane.';
+      _notify();
+      return;
+    }
+    item.status = TransferStatus.inProgress;
+    item.transferred = 0;
+    item.error = null;
+    _notify();
+    try {
+      if (item.kind == TransferKind.file) {
+        await _uploadFile(item, device);
+      } else {
+        final address = _addressOf(device);
+        await _jsonRequest(
+          'POST',
+          _uri(address.host, address.port, Protocol.pathText),
+          expectedFingerprint: device.fingerprint,
+          headers: _authHeaders(device),
+          body: {'text': item.text ?? ''},
+        );
+      }
+      item.transferred = item.size;
+      item.status = TransferStatus.done;
+    } catch (e) {
+      if (_isRetryable(e)) {
+        item.status = TransferStatus.pending;
+        item.transferred = 0;
+        item.error = null;
+      } else {
+        item.status = TransferStatus.failed;
+        item.error = _describe(e);
+        if (rethrowPermanent) rethrow;
+      }
+    } finally {
+      _notify();
+    }
+  }
+
+  static bool _isRetryable(Object e) =>
+      (e is PrzesylException && e.retryable) ||
+      e is SocketException ||
+      e is HttpException ||
+      e is TimeoutException;
+
+  Future<void> _uploadFile(TransferItem item, PairedDevice device) async {
+    final file = File(item.path!);
+    if (!await file.exists()) {
+      throw PrzesylException('Plik już nie istnieje na tym urządzeniu.');
+    }
+    final size = await file.length();
+    final address = _addressOf(device);
     final client = _client(expectedFingerprint: device.fingerprint);
     try {
-      final address = _addressOf(device);
-      final request = await client.postUrl(_uri(address.host, address.port, Protocol.pathFile));
+      final HttpClientRequest request;
+      try {
+        request = await client.postUrl(_uri(address.host, address.port, Protocol.pathFile));
+      } on HandshakeException {
+        throw PrzesylException(
+            'Certyfikat drugiego urządzenia się nie zgadza. Jeśli przeinstalowano aplikację, usuń parowanie i sparuj ponownie.');
+      }
       _authHeaders(device).forEach(request.headers.set);
-      request.headers.set(Protocol.headerFileName, Uri.encodeComponent(p.basename(path)));
+      request.headers.set(Protocol.headerFileName, Uri.encodeComponent(p.basename(item.path!)));
       request.headers.set(Protocol.headerFileSize, size.toString());
       request.headers.contentType = ContentType.binary;
       request.contentLength = size;
@@ -435,15 +562,8 @@ class PrzesylNode {
       }));
       final response = await request.close();
       await _readJson(response);
-      item.transferred = size;
-      item.status = TransferStatus.done;
-    } catch (e) {
-      item.status = TransferStatus.failed;
-      item.error = _describe(e);
-      rethrow;
     } finally {
       client.close(force: true);
-      _notify();
     }
   }
 
@@ -468,7 +588,8 @@ class PrzesylNode {
           (path == Protocol.pathText ||
               path == Protocol.pathFile ||
               path == Protocol.pathUnpair ||
-              path == Protocol.pathClipboard)) {
+              path == Protocol.pathClipboard ||
+              path == Protocol.pathHello)) {
         final device = _authenticate(request);
         if (device == null) {
           await request.drain<void>().catchError((_) {});
@@ -477,6 +598,10 @@ class PrzesylNode {
         await _rememberAddress(device, request);
         if (path == Protocol.pathText) return await _handleText(request, device);
         if (path == Protocol.pathClipboard) return await _handleClipboard(request, device);
+        if (path == Protocol.pathHello) {
+          await request.drain<void>().catchError((_) {});
+          return _sendJson(request, 200, {'ok': true});
+        }
         if (path == Protocol.pathFile) return await _handleFile(request, device);
         return await _handleUnpair(request, device);
       }
@@ -691,6 +816,8 @@ class PrzesylNode {
       changed = true;
     }
     if (changed) await _savePaired();
+    // Urządzenie właśnie się odezwało, więc jest dostępne: dostarczamy zaległe.
+    if (pendingCount(device.id) > 0) unawaited(flushOutbox(device.id));
   }
 
   // ----------------------------------------------------------- pomocnicze
@@ -707,7 +834,8 @@ class PrzesylNode {
     if (device.lastHost != null && device.lastPort != null) {
       return (host: device.lastHost!, port: device.lastPort!);
     }
-    throw PrzesylException('Nie wiem, gdzie jest „${device.alias}”. Czy jest włączone i w tej samej sieci?');
+    throw PrzesylException('Nie wiem, gdzie jest „${device.alias}”. Czy jest włączone i w tej samej sieci?',
+        retryable: true);
   }
 
   Map<String, String> _authHeaders(PairedDevice device) => {
@@ -762,9 +890,10 @@ class PrzesylNode {
       throw PrzesylException(
           'Certyfikat drugiego urządzenia się nie zgadza. Jeśli przeinstalowano aplikację, usuń parowanie i sparuj ponownie.');
     } on SocketException {
-      throw PrzesylException('Nie można połączyć się z urządzeniem. Czy jest włączone i w tej samej sieci?');
+      throw PrzesylException('Nie można połączyć się z urządzeniem. Czy jest włączone i w tej samej sieci?',
+          retryable: true);
     } on TimeoutException {
-      throw PrzesylException('Urządzenie nie odpowiada.');
+      throw PrzesylException('Urządzenie nie odpowiada.', retryable: true);
     } finally {
       client.close(force: true);
     }

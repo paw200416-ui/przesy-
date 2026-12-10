@@ -1,11 +1,18 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'services/autostart.dart';
+import 'services/desktop_shell.dart';
 import 'ui/home_page.dart';
+import 'ui/util.dart';
 
-void main() {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final state = AppState();
+  if (isDesktop) {
+    DesktopShell.instance.onQuit = state.shutdown;
+    await DesktopShell.instance.init(startHidden: Autostart.launchedHidden(args));
+  }
   state.init();
   runApp(PrzesylApp(state: state));
 }
