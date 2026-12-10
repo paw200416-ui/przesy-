@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:local_notifier/local_notifier.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -16,6 +16,9 @@ class DesktopShell with WindowListener, TrayListener {
   Future<void> Function()? onQuit;
   bool _toldAboutTray = false;
   bool _ready = false;
+  final FlutterLocalNotificationsPlugin _notifications = FlutterLocalNotificationsPlugin();
+  bool _notificationsReady = false;
+  int _nextNotificationId = 1;
 
   Future<void> init({required bool startHidden}) async {
     try {
@@ -35,8 +38,8 @@ class DesktopShell with WindowListener, TrayListener {
       ]));
       trayManager.addListener(this);
 
-      await localNotifier.setup(appName: 'Przesył', shortcutPolicy: ShortcutPolicy.requireCreate);
       _ready = true;
+      await _initNotifications();
 
       if (startHidden) {
         _toldAboutTray = true;
@@ -44,6 +47,25 @@ class DesktopShell with WindowListener, TrayListener {
       }
     } catch (_) {
       // Bez paska/zasobnika aplikacja nadal działa jak zwykłe okno.
+    }
+  }
+
+  Future<void> _initNotifications() async {
+    try {
+      await _notifications.initialize(
+        settings: const InitializationSettings(
+          macOS: DarwinInitializationSettings(),
+          windows: WindowsInitializationSettings(
+            appName: 'Przesył',
+            appUserModelId: 'pl.mrowka.przesyl',
+            guid: '6f1c2a4e-8b3d-4f6a-9c2e-1d7b5e3a9f40',
+          ),
+        ),
+        onDidReceiveNotificationResponse: (_) => showWindow(),
+      );
+      _notificationsReady = true;
+    } catch (_) {
+      // Bez powiadomień aplikacja działa normalnie.
     }
   }
 
@@ -64,11 +86,17 @@ class DesktopShell with WindowListener, TrayListener {
   }
 
   Future<void> notify(String title, String body) async {
-    if (!_ready) return;
+    if (!_notificationsReady) return;
     try {
-      final notification = LocalNotification(title: title, body: body);
-      notification.onClick = showWindow;
-      await notification.show();
+      await _notifications.show(
+        id: _nextNotificationId++,
+        title: title,
+        body: body,
+        notificationDetails: const NotificationDetails(
+          macOS: DarwinNotificationDetails(),
+          windows: WindowsNotificationDetails(),
+        ),
+      );
     } catch (_) {}
   }
 
