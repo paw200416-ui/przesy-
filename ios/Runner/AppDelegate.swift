@@ -25,6 +25,74 @@ import UIKit
         result(QuickLookPresenter.shared.present(path: path))
       }
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PrzesylIncomingFiles") {
+      IncomingFiles.shared.attach(registrar: registrar)
+    }
+  }
+}
+
+/// Pliki udostępnione do Przesyła z innych aplikacji („Udostępnij” →
+/// Przesył, „Otwórz w…”). iOS podaje adres pliku; kopiujemy go do
+/// własnego folderu aplikacji i przekazujemy ścieżkę do Darta.
+final class IncomingFiles: NSObject, FlutterSceneLifeCycleDelegate {
+  static let shared = IncomingFiles()
+  private var channel: FlutterMethodChannel?
+  private var pending: [String] = []
+
+  func attach(registrar: FlutterPluginRegistrar) {
+    let channel = FlutterMethodChannel(name: "przesyl/incoming", binaryMessenger: registrar.messenger())
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "takePending" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      result(self?.pending ?? [])
+      self?.pending.removeAll()
+    }
+    self.channel = channel
+    registrar.addSceneDelegate(self)
+  }
+
+  func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+             options connectionOptions: UIScene.ConnectionOptions?) -> Bool {
+    guard let contexts = connectionOptions?.urlContexts, !contexts.isEmpty else { return false }
+    return handle(contexts)
+  }
+
+  func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) -> Bool {
+    return handle(URLContexts)
+  }
+
+  private func handle(_ contexts: Set<UIOpenURLContext>) -> Bool {
+    let paths = contexts.compactMap { copyIn($0.url) }
+    guard !paths.isEmpty else { return false }
+    pending.append(contentsOf: paths)
+    // Aplikacja już działa: Dart odbierze pliki od razu.
+    channel?.invokeMethod("filesShared", arguments: nil)
+    return true
+  }
+
+  private func copyIn(_ url: URL) -> String? {
+    guard url.isFileURL else { return nil }
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    let fm = FileManager.default
+    guard let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+      return nil
+    }
+    let dir = support
+      .appendingPathComponent("przesyl-udostepnione", isDirectory: true)
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    do {
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      let target = dir.appendingPathComponent(url.lastPathComponent)
+      try fm.copyItem(at: url, to: target)
+      // Kopie z „Otwórz w…” trafiają też do Documents/Inbox: sprzątamy je.
+      if url.path.contains("/Documents/Inbox/") { try? fm.removeItem(at: url) }
+      return target.path
+    } catch {
+      return nil
+    }
   }
 }
 

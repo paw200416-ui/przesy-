@@ -17,6 +17,7 @@ import 'services/autostart.dart';
 import 'services/clipboard_sync.dart';
 import 'services/desktop_shell.dart';
 import 'services/discovery.dart';
+import 'services/incoming_files.dart';
 
 /// Stan całej aplikacji dla interfejsu.
 class AppState extends ChangeNotifier {
@@ -31,6 +32,11 @@ class AppState extends ChangeNotifier {
 
   final StreamController<TransferItem> _received = StreamController<TransferItem>.broadcast();
   Stream<TransferItem> get received => _received.stream;
+
+  /// Pliki udostępnione z innych aplikacji (iPhone), do wysłania.
+  final StreamController<List<String>> _shared = StreamController<List<String>>.broadcast();
+  Stream<List<String>> get sharedFiles => _shared.stream;
+  IncomingFiles? _incoming;
 
   StreamSubscription<void>? _nodeChanges;
   StreamSubscription<TransferItem>? _nodeReceived;
@@ -88,6 +94,10 @@ class AppState extends ChangeNotifier {
       // Odświeżamy wpis autostartu (ścieżka do aplikacji mogła się zmienić).
       if (Autostart.supported) await Autostart.setEnabled(autoStart);
       unawaited(node.sayHello());
+      if (IncomingFiles.supported) {
+        unawaited(IncomingFiles.cleanUp(dataDir));
+        _incoming = IncomingFiles(onFiles: _shared.add)..start();
+      }
       await refreshLocalAddresses();
     } catch (e) {
       startupError = e.toString();
@@ -301,6 +311,7 @@ class AppState extends ChangeNotifier {
       await d.refresh();
       await refreshLocalAddresses();
       unawaited(n.sayHello());
+      unawaited(_incoming?.check());
     } catch (e) {
       startupError = e.toString();
       notifyListeners();
@@ -398,6 +409,7 @@ class AppState extends ChangeNotifier {
     discovery?.stop();
     node?.stop();
     _received.close();
+    _shared.close();
     super.dispose();
   }
 }

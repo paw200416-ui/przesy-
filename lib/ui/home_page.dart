@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -17,6 +18,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   AppLifecycleListener? _lifecycle;
+  StreamSubscription<List<String>>? _shared;
 
   AppState get state => widget.state;
 
@@ -27,12 +29,70 @@ class _HomePageState extends State<HomePage> {
     // Nowe wiadomości widać w rozmowie (i w powiadomieniu systemowym,
     // gdy okno na komputerze jest zamknięte).
     if (!isDesktop) _lifecycle = AppLifecycleListener(onResume: state.onResumed);
+    _shared = state.sharedFiles.listen(_onShared);
   }
 
   @override
   void dispose() {
     _lifecycle?.dispose();
+    _shared?.cancel();
     super.dispose();
+  }
+
+  /// Pliki udostępnione z innej aplikacji: pytamy, do kogo wysłać.
+  Future<void> _onShared(List<String> paths) async {
+    if (!mounted || paths.isEmpty) return;
+    final devices = state.pairedDevices;
+    if (devices.isEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Brak sparowanych urządzeń'),
+          content: const Text('Najpierw sparuj komputer kodem, potem udostępnij plik jeszcze raz.'),
+          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
+        ),
+      );
+      return;
+    }
+    final names = paths.map((x) => x.split(Platform.pathSeparator).last).toList();
+    final target = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text(
+                names.length == 1 ? 'Wyślij „${names.first}” do:' : 'Wyślij ${names.length} pliki do:',
+                style: Theme.of(context).textTheme.titleMedium,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            for (final d in devices)
+              ListTile(
+                leading: Icon(state.isOnline(d.id) ? Icons.computer : Icons.schedule),
+                title: Text(d.alias),
+                subtitle: Text(state.isOnline(d.id) ? 'w sieci' : 'poza siecią, wyślę, gdy się pojawi'),
+                onTap: () => Navigator.pop(context, d.id),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (target == null) return;
+    state.select(target);
+    final errors = await state.sendFiles(target, paths);
+    if (errors.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 2),
+        content: Text('Nie wysłano: ${errors.join('; ')}'),
+      ));
+    }
   }
 
   @override

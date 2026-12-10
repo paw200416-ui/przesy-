@@ -131,8 +131,8 @@ class _DevicePanelState extends State<DevicePanel> {
                 }
               },
               itemBuilder: (_) => const [
-                PopupMenuItem(value: 'media', child: ListTile(leading: Icon(Icons.photo), title: Text('Zdjęcia i wideo'))),
-                PopupMenuItem(value: 'files', child: ListTile(leading: Icon(Icons.attach_file), title: Text('Pliki'))),
+                PopupMenuItem(value: 'media', child: ListTile(leading: Icon(Icons.photo), title: Text('Zdjęcia i wideo'), subtitle: Text('można zaznaczyć kilka'))),
+                PopupMenuItem(value: 'files', child: ListTile(leading: Icon(Icons.attach_file), title: Text('Pliki'), subtitle: Text('można zaznaczyć kilka'))),
                 PopupMenuItem(
                     value: 'clipboard', child: ListTile(leading: Icon(Icons.content_paste), title: Text('Mój schowek'))),
               ],
