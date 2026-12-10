@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
-import '../core/models.dart';
 import 'device_panel.dart';
 import 'dialogs.dart';
 import 'util.dart';
@@ -17,8 +16,6 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  StreamSubscription<TransferItem>? _received;
-  StreamSubscription<({String deviceAlias, String text})>? _clipboard;
   AppLifecycleListener? _lifecycle;
 
   AppState get state => widget.state;
@@ -26,35 +23,16 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _received = state.received.listen(_onReceived);
-    _clipboard = state.clipboardReceived.listen((event) {
-      if (!mounted) return;
-      final preview = event.text.length > 40 ? '${event.text.substring(0, 40)}…' : event.text;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        duration: const Duration(seconds: 2),
-        content: Text('Schowek z ${event.deviceAlias}: $preview'),
-      ));
-    });
+    // Bez pasków z powiadomieniami w aplikacji: zasłaniały przyciski.
+    // Nowe wiadomości widać w rozmowie (i w powiadomieniu systemowym,
+    // gdy okno na komputerze jest zamknięte).
     if (!isDesktop) _lifecycle = AppLifecycleListener(onResume: state.onResumed);
   }
 
   @override
   void dispose() {
-    _received?.cancel();
-    _clipboard?.cancel();
     _lifecycle?.dispose();
     super.dispose();
-  }
-
-  void _onReceived(TransferItem item) {
-    if (!mounted) return;
-    final what = item.kind == TransferKind.text
-        ? 'tekst'
-        : 'plik „${item.title}”${item.saved ? '' : ' (podgląd, niezapisany)'}';
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('Odebrano $what od ${item.deviceAlias}'),
-      action: SnackBarAction(label: 'Pokaż', onPressed: () => state.select(item.deviceId)),
-    ));
   }
 
   @override
@@ -241,6 +219,7 @@ class DeviceList extends StatelessWidget {
                 final messenger = ScaffoldMessenger.of(context);
                 final count = await state.pushClipboardNow();
                 messenger.showSnackBar(SnackBar(
+                  duration: const Duration(seconds: 2),
                   content: Text(count == null
                       ? 'Schowek jest pusty.'
                       : count == 0

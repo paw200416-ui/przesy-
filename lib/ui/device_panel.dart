@@ -45,7 +45,9 @@ class _DevicePanelState extends State<DevicePanel> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(duration: const Duration(seconds: 2), content: Text(message)));
   }
 
   Future<void> _sendPaths(List<String> paths) async {
