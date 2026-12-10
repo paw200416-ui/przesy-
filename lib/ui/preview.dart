@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../app_state.dart';
+import '../services/native_paste.dart';
 import '../core/models.dart';
 import 'util.dart';
 
@@ -54,6 +55,28 @@ class MessageBubble extends StatelessWidget {
     } else {
       await systemPreview(context, path);
     }
+  }
+
+  Future<void> _copyFile() async {
+    final ok = await NativePaste.copyFile(item.path!, image: _isImage);
+    onToast(ok
+        ? (_isImage ? 'Skopiowano zdjęcie, możesz je wkleić' : 'Skopiowano plik, możesz go wkleić')
+        : 'Nie udało się skopiować (za duży plik?)');
+  }
+
+  /// Szacowany czas do końca (dla dłuższych przesłań).
+  String _eta() {
+    final started = item.progressStart;
+    if (started == null) return '';
+    final seconds = DateTime.now().difference(started).inMilliseconds / 1000;
+    final done = item.transferred - item.progressStartBytes;
+    if (seconds < 3 || done <= 0) return '';
+    final rate = done / seconds;
+    final left = ((item.size - item.transferred) / rate).round();
+    final speed = ' · ${formatBytes(rate.round())}/s';
+    if (left < 60) return '$speed · zostało <1 min';
+    if (left < 3600) return '$speed · zostało ${(left / 60).round()} min';
+    return '$speed · zostało ${left ~/ 3600} h ${(left % 3600) ~/ 60} min';
   }
 
   void _copy() {
@@ -111,7 +134,8 @@ class MessageBubble extends StatelessWidget {
       ));
     }
 
-    if (item.kind == TransferKind.file && item.status == TransferStatus.inProgress) {
+    if ((item.kind == TransferKind.file || item.kind == TransferKind.folder) &&
+        item.status == TransferStatus.inProgress) {
       content.add(Padding(
         padding: const EdgeInsets.only(top: 6),
         child: SizedBox(
@@ -129,8 +153,9 @@ class MessageBubble extends StatelessWidget {
     var status = time;
     if (failed) {
       status = '$time · nie wysłano: ${item.error ?? ''}';
-    } else if (item.kind == TransferKind.file && item.status == TransferStatus.inProgress) {
-      status = '$time · ${formatBytes(item.transferred)} / ${formatBytes(item.size)}';
+    } else if ((item.kind == TransferKind.file || item.kind == TransferKind.folder) &&
+        item.status == TransferStatus.inProgress) {
+      status = '$time · ${formatBytes(item.transferred)} / ${formatBytes(item.size)}${_eta()}';
     } else if (_incomingFile) {
       status = '$time · ${item.discarded ? 'usunięto' : item.saved ? 'zapisano' : 'tylko podgląd'}';
     } else if (item.status == TransferStatus.pending) {
@@ -147,6 +172,7 @@ class MessageBubble extends StatelessWidget {
     // Przyciski pod dymkiem.
     final actions = <Widget>[
       if (item.kind != TransferKind.file) _action(Icons.copy, 'Kopiuj', _copy),
+      if (_fileAvailable) _action(Icons.copy, 'Kopiuj', _copyFile),
       if (_fileAvailable && !_isImage) _action(Icons.visibility_outlined, 'Podgląd', () => _preview(context)),
       if (_incomingFile && !item.discarded && !item.saved) ...[
         _action(Icons.save_alt, 'Zapisz', _save),
@@ -154,6 +180,18 @@ class MessageBubble extends StatelessWidget {
       ],
       if (_incomingFile && item.saved && isDesktop)
         _action(Icons.folder_open, 'Pokaż w folderze', () => revealFile(item.path!)),
+      if (item.kind == TransferKind.folder &&
+          isDesktop &&
+          item.path != null &&
+          (item.direction == TransferDirection.incoming ? item.status == TransferStatus.done : true))
+        _action(Icons.folder_open, 'Otwórz folder', () => openFile(item.path!)),
+      if (_outgoing &&
+          (item.kind == TransferKind.file || item.kind == TransferKind.folder) &&
+          (item.status == TransferStatus.inProgress || item.status == TransferStatus.pending))
+        _action(Icons.close, 'Anuluj', () => state.cancelTransfer(item)),
+      if (_outgoing && (item.kind == TransferKind.file || item.kind == TransferKind.folder) && failed)
+        _action(Icons.refresh, item.kind == TransferKind.folder ? 'Wznów' : 'Wyślij ponownie',
+            () => state.retryTransfer(item)),
     ];
 
     return Align(
@@ -195,7 +233,11 @@ class MessageBubble extends StatelessWidget {
   }
 
   Widget _fileRow(ThemeData theme, Color fg, Color sub) {
-    final icon = _isImage ? Icons.image_outlined : _iconFor(item.title);
+    final icon = item.kind == TransferKind.folder
+        ? Icons.folder_outlined
+        : _isImage
+            ? Icons.image_outlined
+            : _iconFor(item.title);
     return Row(mainAxisSize: MainAxisSize.min, children: [
       Icon(icon, color: fg, size: 32),
       const SizedBox(width: 10),
@@ -289,6 +331,14 @@ class _ImagePreviewPageState extends State<ImagePreviewPage> {
         foregroundColor: Colors.white,
         title: Text(item.title, overflow: TextOverflow.ellipsis),
         actions: [
+          IconButton(
+            tooltip: 'Kopiuj',
+            icon: const Icon(Icons.copy),
+            onPressed: () async {
+              final ok = await NativePaste.copyFile(item.path!, image: true);
+              widget.onToast(ok ? 'Skopiowano zdjęcie, możesz je wkleić' : 'Nie udało się skopiować');
+            },
+          ),
           if (!item.saved && !item.discarded) ...[
             TextButton(
               onPressed: () async {

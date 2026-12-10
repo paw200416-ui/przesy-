@@ -95,6 +95,8 @@ class ClipboardSync {
       final stamp = await _stamp();
       if (stamp != null && stamp == _lastStamp) return;
       _lastStamp = stamp;
+      // Skopiowany plik (nie tekst) nie trafia do wspólnego schowka.
+      if ((await NativePaste.macFiles()).isNotEmpty) return;
       final text = await _read();
       if (text == null || text.isEmpty || text == _last) return;
       _last = text;

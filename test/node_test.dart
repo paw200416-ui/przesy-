@@ -288,4 +288,56 @@ void main() {
     expect(response.statusCode, 200);
     expect(shown, 1);
   });
+
+  group('wysyłanie folderu', () {
+    Future<Directory> makeFolder() async {
+      final dir = Directory(p.join(root.path, 'mac', 'Gra'));
+      await Directory(p.join(dir.path, 'dane', 'mapy')).create(recursive: true);
+      await File(p.join(dir.path, 'start.exe')).writeAsBytes(List.generate(200000, (i) => i % 256));
+      await File(p.join(dir.path, 'dane', 'mapy', 'a.bin')).writeAsString('mapa');
+      await File(p.join(dir.path, 'dane', 'pusty.txt')).writeAsString('');
+      return dir;
+    }
+
+    test('cały folder z podfolderami trafia na drugie urządzenie', () async {
+      await pair();
+      pc.folderSaveDir = Directory(p.join(root.path, 'pc', 'zapisane'));
+      final dir = await makeFolder();
+      await mac.sendFolder(pc.identity.id, dir.path);
+      final sent = mac.history.first;
+      expect(sent.kind, TransferKind.folder);
+      expect(sent.status, TransferStatus.done);
+      final got = pc.history.first;
+      expect(got.kind, TransferKind.folder);
+      expect(got.status, TransferStatus.done);
+      expect(got.path, p.join(root.path, 'pc', 'zapisane', 'Gra'));
+      expect((await File(p.join(got.path!, 'start.exe')).readAsBytes()).length, 200000);
+      expect(await File(p.join(got.path!, 'dane', 'mapy', 'a.bin')).readAsString(), 'mapa');
+      expect(File(p.join(got.path!, 'dane', 'pusty.txt')).existsSync(), isTrue);
+      expect(got.transferred, got.size);
+    });
+
+    test('ponowne wysłanie wznawia: pliki, które już są, nie idą drugi raz', () async {
+      await pair();
+      pc.folderSaveDir = Directory(p.join(root.path, 'pc', 'zapisane'));
+      final dir = await makeFolder();
+      await mac.sendFolder(pc.identity.id, dir.path);
+      final sent = mac.history.first;
+      final got = pc.history.first;
+      // Udajemy przerwanie: jeden plik zniknął u odbiorcy.
+      await File(p.join(got.path!, 'dane', 'mapy', 'a.bin')).delete();
+      sent.status = TransferStatus.failed;
+      await mac.retry(sent);
+      expect(sent.status, TransferStatus.done);
+      expect(pc.history.where((h) => h.kind == TransferKind.folder).length, 1, reason: 'ten sam wpis');
+      expect(await File(p.join(got.path!, 'dane', 'mapy', 'a.bin')).readAsString(), 'mapa');
+    });
+
+    test('ścieżki spoza folderu są odrzucane', () {
+      expect(safeJoin('/x', 'a/b'), p.join('/x', 'a', 'b'));
+      for (final bad in ['../a', '/etc', 'a/../../b', r'a\b', '']) {
+        expect(safeJoin('/x', bad), isNull, reason: bad);
+      }
+    });
+  });
 }

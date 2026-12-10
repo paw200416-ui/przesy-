@@ -48,6 +48,17 @@ enum PasteboardChannel {
         } catch {
           result(nil)
         }
+      case "copyFile", "copyImage":
+        guard let args = call.arguments as? [String: Any], let path = args["path"] as? String else {
+          result(false)
+          return
+        }
+        pasteboard.clearContents()
+        if call.method == "copyImage", let image = NSImage(contentsOfFile: path) {
+          result(pasteboard.writeObjects([image]))
+        } else {
+          result(pasteboard.writeObjects([URL(fileURLWithPath: path) as NSURL]))
+        }
       default:
         result(FlutterMethodNotImplemented)
       }

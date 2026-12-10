@@ -69,7 +69,7 @@ class NearbyDevice {
 
 enum TransferDirection { incoming, outgoing }
 
-enum TransferKind { file, text, clipboard }
+enum TransferKind { file, text, clipboard, folder }
 
 /// pending = czeka w skrzynce nadawczej, aż urządzenie będzie dostępne.
 enum TransferStatus { inProgress, pending, done, failed }
@@ -85,8 +85,12 @@ class TransferItem {
     this.size = 0,
     this.path,
     this.text,
+    this.transferId,
     DateTime? time,
   }) : time = time ?? DateTime.now();
+
+  /// Id przesyłania folderu (to samo po obu stronach; pozwala wznowić).
+  final String? transferId;
 
   final TransferDirection direction;
   final TransferKind kind;
@@ -101,6 +105,15 @@ class TransferItem {
   final DateTime time;
 
   int transferred = 0;
+
+  /// Początek bieżącego przesyłania (do liczenia prędkości; nie zapisywane).
+  DateTime? progressStart;
+  int progressStartBytes = 0;
+
+  void markProgressStart() {
+    progressStart = DateTime.now();
+    progressStartBytes = transferred;
+  }
   TransferStatus status = TransferStatus.inProgress;
   String? error;
 
@@ -122,6 +135,7 @@ class TransferItem {
         'path': path,
         'text': text,
         'time': time.toIso8601String(),
+        if (transferId != null) 'transferId': transferId,
         'transferred': transferred,
         'status': status.name,
         'error': error,
@@ -141,6 +155,7 @@ class TransferItem {
         path: json['path'] as String?,
         text: json['text'] as String?,
         time: DateTime.tryParse(json['time'] as String? ?? ''),
+        transferId: json['transferId'] as String?,
       );
       item.transferred = json['transferred'] as int? ?? 0;
       item.status = TransferStatus.values.byName(json['status'] as String? ?? 'failed');

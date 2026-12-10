@@ -76,4 +76,43 @@ if ($img -ne $null) {
       return const [];
     }
   }
+
+  /// Kopiuje plik do schowka systemowego: obrazek jako obraz (do wklejenia
+  /// w Wiadomościach, Wordzie…), inny plik jako plik (wklejasz w Finderze,
+  /// Eksploratorze albo w Plikach na iPhonie). Zwraca false, gdy się nie udało.
+  static Future<bool> copyFile(String path, {required bool image}) async {
+    if (Platform.isMacOS || Platform.isIOS) {
+      try {
+        return await _channel.invokeMethod<bool>(image ? 'copyImage' : 'copyFile', {'path': path}) ?? false;
+      } catch (_) {
+        return false;
+      }
+    }
+    if (Platform.isWindows) {
+      const script = r'''
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$p = $env:PRZESYL_PATH
+if ($env:PRZESYL_IMAGE -eq '1') {
+  $img = [System.Drawing.Image]::FromFile($p)
+  [System.Windows.Forms.Clipboard]::SetImage($img)
+} else {
+  $list = New-Object System.Collections.Specialized.StringCollection
+  [void]$list.Add($p)
+  [System.Windows.Forms.Clipboard]::SetFileDropList($list)
+}
+''';
+      try {
+        final result = await Process.run(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', script],
+          environment: {'PRZESYL_PATH': path, 'PRZESYL_IMAGE': image ? '1' : '0'},
+        ).timeout(const Duration(seconds: 15));
+        return result.exitCode == 0;
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
 }

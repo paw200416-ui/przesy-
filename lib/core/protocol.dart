@@ -33,6 +33,13 @@ class Protocol {
   static const String pathClipboard = '/api/v1/clipboard';
   static const String pathHello = '/api/v1/hello';
 
+  /// Wysyłanie folderu: start (lista plików), kolejne pliki, koniec.
+  static const String pathFolderStart = '/api/v1/folder/start';
+  static const String pathFolderFile = '/api/v1/folder/file';
+  static const String pathFolderDone = '/api/v1/folder/done';
+  static const String headerTransferId = 'x-przesyl-transfer';
+  static const String headerRelPath = 'x-przesyl-path';
+
   /// Druga kopia aplikacji na tym samym komputerze prosi o pokazanie okna.
   static const String pathShow = '/api/v1/show';
 
@@ -143,4 +150,16 @@ String uniqueName(String name, bool Function(String candidate) exists) {
     final candidate = '$stem ($i)$ext';
     if (!exists(candidate)) return candidate;
   }
+}
+
+/// Ścieżka względna z drugiego urządzenia („a/b.txt”) zamieniona na ścieżkę
+/// w folderze [root]. Null, gdy próbuje wyjść poza folder.
+String? safeJoin(String root, String rel) {
+  if (rel.isEmpty || rel.startsWith('/') || rel.contains('\\') || rel.contains('\u0000')) return null;
+  final parts = rel.split('/');
+  for (final part in parts) {
+    if (part.isEmpty || part == '.' || part == '..' || part.contains(':')) return null;
+  }
+  final full = p.normalize(p.joinAll([root, ...parts]));
+  return p.isWithin(root, full) ? full : null;
 }

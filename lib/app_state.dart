@@ -63,6 +63,7 @@ class AppState extends ChangeNotifier {
         downloadDir: await _prepareInbox(),
         platform: Platform.operatingSystem,
       );
+      node.folderSaveDir = _saveDir;
       await node.start();
       late final DiscoveryService discovery;
       discovery = DiscoveryService(
@@ -98,7 +99,11 @@ class AppState extends ChangeNotifier {
         _received.add(item);
         await _notifyIfInBackground(
           'Przesył: ${item.deviceAlias}',
-          item.kind == TransferKind.file ? '📎 ${item.title}' : (item.text ?? ''),
+          item.kind == TransferKind.file
+              ? '📎 ${item.title}'
+              : item.kind == TransferKind.folder
+                  ? '📁 ${item.title}'
+                  : (item.text ?? ''),
         );
       });
       if (isDesktopPlatform) node.onShowRequested = DesktopShell.instance.showWindow;
@@ -451,6 +456,10 @@ class AppState extends ChangeNotifier {
     final errors = <String>[];
     for (final path in paths) {
       try {
+        if (await FileSystemEntity.isDirectory(path)) {
+          await node!.sendFolder(deviceId, path);
+          continue;
+        }
         await node!.sendFile(deviceId, path);
       } catch (e) {
         errors.add('${p.basename(path)}: $e');
@@ -460,6 +469,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> sendText(String deviceId, String text) => node!.sendText(deviceId, text);
+
+  void cancelTransfer(TransferItem item) => node?.cancel(item);
+  Future<void> retryTransfer(TransferItem item) async => node?.retry(item);
 
   @override
   void dispose() {

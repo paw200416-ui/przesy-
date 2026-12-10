@@ -101,7 +101,13 @@ class _DevicePanelState extends State<DevicePanel> {
         ],
       ),
     );
-    if (ok == true) await _sendPaths(paths.where((x) => FileSystemEntity.isFileSync(x)).toList());
+    if (ok == true) await _sendPaths(paths);
+  }
+
+  Future<void> _pickFolder() async {
+    final uri = await FilePicker.pickDirectory(dialogTitle: 'Folder do wysłania');
+    if (uri == null) return;
+    await _sendPaths([uri.isScheme('file') ? uri.toFilePath() : uri.path]);
   }
 
   Future<void> _pickAndSend({bool media = false}) async {
@@ -176,12 +182,19 @@ class _DevicePanelState extends State<DevicePanel> {
                     _pickAndSend(media: true);
                   case 'clipboard':
                     _sendClipboard();
+                  case 'folder':
+                    _pickFolder();
                 }
               },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'media', child: ListTile(leading: Icon(Icons.photo), title: Text('Zdjęcia i wideo'), subtitle: Text('można zaznaczyć kilka'))),
-                PopupMenuItem(value: 'files', child: ListTile(leading: Icon(Icons.attach_file), title: Text('Pliki'), subtitle: Text('można zaznaczyć kilka'))),
-                PopupMenuItem(
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'media', child: ListTile(leading: Icon(Icons.photo), title: Text('Zdjęcia i wideo'), subtitle: Text('można zaznaczyć kilka'))),
+                const PopupMenuItem(value: 'files', child: ListTile(leading: Icon(Icons.attach_file), title: Text('Pliki'), subtitle: Text('można zaznaczyć kilka'))),
+                if (isDesktop)
+                  const PopupMenuItem(
+                      value: 'folder',
+                      child: ListTile(
+                          leading: Icon(Icons.folder_outlined), title: Text('Folder'), subtitle: Text('z podfolderami'))),
+                const PopupMenuItem(
                     value: 'clipboard', child: ListTile(leading: Icon(Icons.content_paste), title: Text('Mój schowek'))),
               ],
             ),
@@ -235,7 +248,7 @@ class _DevicePanelState extends State<DevicePanel> {
               padding: const EdgeInsets.all(32),
               child: Text(
                 isDesktop
-                    ? 'Napisz wiadomość albo przeciągnij tu pliki.\nSkopiowany tekst (⌘C / Ctrl+C) też trafi do rozmowy.'
+                    ? 'Napisz wiadomość albo przeciągnij tu pliki lub foldery.\nSkopiowany tekst (⌘C / Ctrl+C) też trafi do rozmowy.'
                     : 'Napisz wiadomość albo stuknij +, żeby wysłać zdjęcia i pliki.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
@@ -299,14 +312,8 @@ class _DevicePanelState extends State<DevicePanel> {
       onDragExited: (_) => setState(() => _dragging = false),
       onDragDone: (detail) {
         setState(() => _dragging = false);
-        final paths = [
-          for (final f in detail.files)
-            if (f is! DropItemDirectory) f.path,
-        ];
-        if (paths.length < detail.files.length) {
-          _toast('Foldery pomijam: wysyłanie folderów będzie razem z synchronizacją.');
-        }
-        _sendPaths(paths);
+        // Pliki i całe foldery (z podfolderami).
+        _sendPaths([for (final f in detail.files) f.path]);
       },
       child: Stack(children: [
         body,

@@ -47,6 +47,9 @@ class PrzesylNode {
   final DeviceIdentity identity;
   final Directory dataDir;
   Directory downloadDir;
+
+  /// Gdzie zapisywać odebrane foldery (od razu na stałe, bo bywają ogromne).
+  Directory? folderSaveDir;
   final String platform;
   final int preferredPort;
 
@@ -441,6 +444,129 @@ class PrzesylNode {
     await _deliver(item, rethrowPermanent: true);
   }
 
+  /// Wysyła cały folder z podfolderami, plik po pliku. Po przerwaniu
+  /// (np. zniknęło Wi-Fi) wznawia od plików, których jeszcze nie ma.
+  Future<void> sendFolder(String deviceId, String path) async {
+    final device = _requirePaired(deviceId);
+    final files = await _listFolder(Directory(path));
+    final item = TransferItem(
+      direction: TransferDirection.outgoing,
+      kind: TransferKind.folder,
+      deviceId: device.id,
+      deviceAlias: device.alias,
+      title: p.basename(p.normalize(path)),
+      size: files.fold<int>(0, (sum, f) => sum + f.size),
+      path: path,
+      transferId: newToken(),
+    );
+    _addHistory(item);
+    await _deliver(item, rethrowPermanent: true);
+  }
+
+  final Set<TransferItem> _cancelled = {};
+
+  /// Anuluje wysyłanie (także czekające w skrzynce).
+  void cancel(TransferItem item) {
+    if (item.direction != TransferDirection.outgoing) return;
+    if (item.status == TransferStatus.pending) {
+      item.status = TransferStatus.failed;
+      item.error = 'Anulowano.';
+      _notify();
+      saveHistorySoon();
+    } else if (item.status == TransferStatus.inProgress) {
+      _cancelled.add(item);
+    }
+  }
+
+  /// Ponawia nieudane wysyłanie (folder wznawia od brakujących plików).
+  Future<void> retry(TransferItem item) async {
+    if (item.direction != TransferDirection.outgoing || item.status != TransferStatus.failed) return;
+    await _deliver(item, rethrowPermanent: false);
+    saveHistorySoon();
+  }
+
+  static Future<List<({String rel, int size, File file})>> _listFolder(Directory root) async {
+    if (!await root.exists()) throw PrzesylException('Folder już nie istnieje na tym urządzeniu.');
+    final result = <({String rel, int size, File file})>[];
+    await for (final entity in root.list(recursive: true, followLinks: false)) {
+      if (entity is! File) continue;
+      if (entity.path.endsWith('.przesyl-part')) continue;
+      final rel = p.split(p.relative(entity.path, from: root.path)).join('/');
+      try {
+        result.add((rel: rel, size: await entity.length(), file: entity));
+      } catch (_) {
+        // Plik systemowy bez dostępu: pomijamy.
+      }
+    }
+    return result;
+  }
+
+  void _checkCancelled(TransferItem item) {
+    if (_cancelled.remove(item)) throw PrzesylException('Anulowano.');
+  }
+
+  Future<void> _uploadFolder(TransferItem item, PairedDevice device) async {
+    final files = await _listFolder(Directory(item.path!));
+    final address = _addressOf(device);
+    final start = await _jsonRequest(
+      'POST',
+      _uri(address.host, address.port, Protocol.pathFolderStart),
+      expectedFingerprint: device.fingerprint,
+      headers: _authHeaders(device),
+      body: {
+        'id': item.transferId,
+        'name': item.title,
+        'files': [for (final f in files) {'p': f.rel, 's': f.size}],
+      },
+      timeout: const Duration(minutes: 2),
+    );
+    final have = (start['have'] as List<dynamic>? ?? const []).cast<String>().toSet();
+    item.transferred = files.where((f) => have.contains(f.rel)).fold<int>(0, (sum, f) => sum + f.size);
+    item.markProgressStart();
+    _notify();
+    var lastNotify = DateTime.now();
+    for (final f in files) {
+      if (have.contains(f.rel)) continue;
+      _checkCancelled(item);
+      final client = _client(expectedFingerprint: device.fingerprint);
+      try {
+        final HttpClientRequest request;
+        try {
+          request = await client.postUrl(_uri(address.host, address.port, Protocol.pathFolderFile));
+        } on HandshakeException {
+          throw PrzesylException('Certyfikat drugiego urządzenia się nie zgadza.');
+        }
+        _authHeaders(device).forEach(request.headers.set);
+        request.headers.set(Protocol.headerTransferId, item.transferId!);
+        request.headers.set(Protocol.headerRelPath, Uri.encodeComponent(f.rel));
+        request.headers.set(Protocol.headerFileSize, f.size.toString());
+        request.headers.contentType = ContentType.binary;
+        request.contentLength = f.size;
+        await request.addStream(f.file.openRead().map((chunk) {
+          if (_cancelled.contains(item)) throw PrzesylException('Anulowano.');
+          item.transferred += chunk.length;
+          final now = DateTime.now();
+          if (now.difference(lastNotify).inMilliseconds > 250) {
+            lastNotify = now;
+            _notify();
+          }
+          return chunk;
+        }));
+        await _readJson(await request.close());
+      } finally {
+        client.close(force: true);
+      }
+    }
+    _checkCancelled(item);
+    await _jsonRequest(
+      'POST',
+      _uri(address.host, address.port, Protocol.pathFolderDone),
+      expectedFingerprint: device.fingerprint,
+      headers: _authHeaders(device),
+      body: {'id': item.transferId},
+    );
+  }
+
   // ------------------------------------------------------- skrzynka nadawcza
 
   final Set<String> _flushing = {};
@@ -508,10 +634,13 @@ class PrzesylNode {
     item.status = TransferStatus.inProgress;
     item.transferred = 0;
     item.error = null;
+    item.markProgressStart();
     _notify();
     try {
       if (item.kind == TransferKind.file) {
         await _uploadFile(item, device);
+      } else if (item.kind == TransferKind.folder) {
+        await _uploadFolder(item, device);
       } else {
         final address = _addressOf(device);
         await _jsonRequest(
@@ -525,6 +654,7 @@ class PrzesylNode {
       item.transferred = item.size;
       item.status = TransferStatus.done;
     } catch (e) {
+      _cancelled.remove(item);
       if (_isRetryable(e)) {
         item.status = TransferStatus.pending;
         item.transferred = 0;
@@ -612,7 +742,10 @@ class PrzesylNode {
               path == Protocol.pathFile ||
               path == Protocol.pathUnpair ||
               path == Protocol.pathClipboard ||
-              path == Protocol.pathHello)) {
+              path == Protocol.pathHello ||
+              path == Protocol.pathFolderStart ||
+              path == Protocol.pathFolderFile ||
+              path == Protocol.pathFolderDone)) {
         final device = _authenticate(request);
         if (device == null) {
           await request.drain<void>().catchError((_) {});
@@ -626,6 +759,9 @@ class PrzesylNode {
           return _sendJson(request, 200, {'ok': true});
         }
         if (path == Protocol.pathFile) return await _handleFile(request, device);
+        if (path == Protocol.pathFolderStart) return await _handleFolderStart(request, device);
+        if (path == Protocol.pathFolderFile) return await _handleFolderFile(request, device);
+        if (path == Protocol.pathFolderDone) return await _handleFolderDone(request, device);
         return await _handleUnpair(request, device);
       }
       if (path.startsWith(Protocol.pathSyncPrefix) && syncHandler != null) {
@@ -782,7 +918,7 @@ class PrzesylNode {
       title: name,
       size: size,
       path: target.path,
-    );
+    )..markProgressStart();
     _addHistory(item);
     _notify();
 
@@ -825,6 +961,134 @@ class PrzesylNode {
         _sendJson(request, 400, {'error': 'transfer_failed'});
       } catch (_) {}
     }
+  }
+
+  // ------------------------------------------------- odbieranie folderów
+
+  TransferItem? _incomingFolder(String? id, PairedDevice device) => id == null
+      ? null
+      : history
+          .where((h) =>
+              h.kind == TransferKind.folder &&
+              h.direction == TransferDirection.incoming &&
+              h.transferId == id &&
+              h.deviceId == device.id)
+          .firstOrNull;
+
+  Future<void> _handleFolderStart(HttpRequest request, PairedDevice device) async {
+    final body = await _readBodyJson(request, maxBytes: 64 * 1024 * 1024);
+    final id = body['id'];
+    final files = body['files'];
+    if (id is! String || id.length < 8 || files is! List) return _sendJson(request, 400, {'error': 'bad_request'});
+    var item = _incomingFolder(id, device);
+    if (item == null || item.path == null) {
+      final base = folderSaveDir ?? downloadDir;
+      await base.create(recursive: true);
+      var name = sanitizeFileName(_cleanAlias(body['name']));
+      var target = Directory(p.join(base.path, name));
+      var n = 1;
+      while (await target.exists() || await File(target.path).exists()) {
+        target = Directory(p.join(base.path, '$name ($n)'));
+        n++;
+      }
+      await target.create(recursive: true);
+      var total = 0;
+      for (final f in files) {
+        if (f is Map && f['s'] is int) total += f['s'] as int;
+      }
+      item = TransferItem(
+        direction: TransferDirection.incoming,
+        kind: TransferKind.folder,
+        deviceId: device.id,
+        deviceAlias: device.alias,
+        title: p.basename(target.path),
+        size: total,
+        path: target.path,
+        transferId: id,
+      )..saved = true;
+      _addHistory(item);
+    }
+    // Pliki, które już mamy w całości (wznawianie).
+    final have = <String>[];
+    var haveBytes = 0;
+    for (final f in files) {
+      if (f is! Map || f['p'] is! String || f['s'] is! int) continue;
+      final full = safeJoin(item.path!, f['p'] as String);
+      if (full == null) continue;
+      final file = File(full);
+      if (await file.exists() && await file.length() == f['s']) {
+        have.add(f['p'] as String);
+        haveBytes += f['s'] as int;
+      }
+    }
+    item.status = TransferStatus.inProgress;
+    item.error = null;
+    item.transferred = haveBytes;
+    item.markProgressStart();
+    _notify();
+    saveHistorySoon();
+    return _sendJson(request, 200, {'have': have});
+  }
+
+  Future<void> _handleFolderFile(HttpRequest request, PairedDevice device) async {
+    final item = _incomingFolder(request.headers.value(Protocol.headerTransferId), device);
+    final rel = Uri.decodeComponent(request.headers.value(Protocol.headerRelPath) ?? '');
+    final full = item?.path == null ? null : safeJoin(item!.path!, rel);
+    if (item == null || full == null) {
+      await request.drain<void>().catchError((_) {});
+      return _sendJson(request, 400, {'error': 'bad_path'});
+    }
+    final target = File(full);
+    final part = File('$full.przesyl-part');
+    try {
+      await target.parent.create(recursive: true);
+      final sink = part.openWrite();
+      var lastNotify = DateTime.now();
+      try {
+        await sink.addStream(request.map((chunk) {
+          item.transferred += chunk.length;
+          final now = DateTime.now();
+          if (now.difference(lastNotify).inMilliseconds > 250) {
+            lastNotify = now;
+            _notify();
+          }
+          return chunk;
+        }));
+      } finally {
+        await sink.close();
+      }
+      final expected = int.tryParse(request.headers.value(Protocol.headerFileSize) ?? '');
+      if (expected != null && await part.length() != expected) {
+        throw PrzesylException('Plik dotarł niekompletny.');
+      }
+      if (await target.exists()) await target.delete();
+      await part.rename(full);
+      return _sendJson(request, 200, {'ok': true});
+    } catch (e) {
+      try {
+        if (await part.exists()) await part.delete();
+      } catch (_) {}
+      item.status = TransferStatus.failed;
+      item.error = 'Przerwano. Przesyłanie wznowi się od miejsca, w którym stanęło.';
+      _notify();
+      saveHistorySoon();
+      try {
+        _sendJson(request, 400, {'error': 'transfer_failed'});
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _handleFolderDone(HttpRequest request, PairedDevice device) async {
+    final body = await _readBodyJson(request, maxBytes: 4096);
+    final item = _incomingFolder(body['id'] as String?, device);
+    if (item == null) return _sendJson(request, 404, {'error': 'unknown'});
+    item.status = TransferStatus.done;
+    item.transferred = item.size;
+    item.error = null;
+    _notify();
+    _incoming.add(item);
+    await saveHistoryNow();
+    return _sendJson(request, 200, {'ok': true});
   }
 
   PairedDevice? _authenticate(HttpRequest request) {

@@ -1,6 +1,7 @@
 import Flutter
 import QuickLook
 import UIKit
+import UniformTypeIdentifiers
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -23,6 +24,37 @@ import UIKit
           return
         }
         result(QuickLookPresenter.shared.present(path: path))
+      }
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PrzesylPasteboard") {
+      let channel = FlutterMethodChannel(name: "przesyl/pasteboard", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard let args = call.arguments as? [String: Any], let path = args["path"] as? String else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        switch call.method {
+        case "copyImage":
+          if let image = UIImage(contentsOfFile: path) {
+            UIPasteboard.general.image = image
+            result(true)
+          } else {
+            result(false)
+          }
+        case "copyFile":
+          let url = URL(fileURLWithPath: path)
+          let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+          // Schowek iPhone'a trzyma dane w pamięci: duże pliki pomijamy.
+          guard size <= 100 * 1024 * 1024, let data = try? Data(contentsOf: url) else {
+            result(false)
+            return
+          }
+          let type = UTType(filenameExtension: url.pathExtension) ?? .data
+          UIPasteboard.general.setItems([[type.identifier: data]])
+          result(true)
+        default:
+          result(FlutterMethodNotImplemented)
+        }
       }
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PrzesylIncomingFiles") {
