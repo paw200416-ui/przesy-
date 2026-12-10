@@ -276,4 +276,16 @@ void main() {
       expect(sanitizeFileName('zdjęcie ąę.jpg'), 'zdjęcie ąę.jpg');
     });
   });
+
+  test('druga kopia na tym komputerze może poprosić o pokazanie okna', () async {
+    var shown = 0;
+    mac.onShowRequested = () => shown++;
+    final client = HttpClient()..badCertificateCallback = (_, _, _) => true;
+    final request = await client.postUrl(Uri.parse('https://127.0.0.1:${mac.port}${Protocol.pathShow}'));
+    final response = await request.close();
+    await response.drain<void>();
+    client.close(force: true);
+    expect(response.statusCode, 200);
+    expect(shown, 1);
+  });
 }

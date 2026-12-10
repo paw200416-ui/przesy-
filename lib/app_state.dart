@@ -26,6 +26,9 @@ class AppState extends ChangeNotifier {
   DiscoveryService? discovery;
   Directory? _dataDir;
   String? startupError;
+
+  /// Błąd wykrywania urządzeń w sieci (aplikacja działa dalej, parowanie przez IP).
+  String? discoveryError;
   bool get ready => node != null;
 
   String? selectedDeviceId;
@@ -98,14 +101,14 @@ class AppState extends ChangeNotifier {
           item.kind == TransferKind.file ? '📎 ${item.title}' : (item.text ?? ''),
         );
       });
+      if (isDesktopPlatform) node.onShowRequested = DesktopShell.instance.showWindow;
       this.node = node;
       this.discovery = discovery;
       notifyListeners();
-      await discovery.start(alias: identity.alias, port: node.port, platform: node.platform);
+      // Najpierw to, co działa bez sieci lokalnej; wykrywanie urządzeń na
+      // końcu i bez czekania (na Windowsie potrafi chwilę trwać), a jego
+      // błąd nie blokuje reszty aplikacji.
       await _applyClipboardSetting();
-      // Odświeżamy wpis autostartu (ścieżka do aplikacji mogła się zmienić).
-      if (Autostart.supported) await Autostart.setEnabled(autoStart);
-      unawaited(node.sayHello());
       final sync = FolderSyncService(
         node: node,
         dataDir: dataDir,
@@ -119,7 +122,13 @@ class AppState extends ChangeNotifier {
         unawaited(IncomingFiles.cleanUp(dataDir));
         _incoming = IncomingFiles(onFiles: _shared.add)..start();
       }
-      await refreshLocalAddresses();
+      unawaited(node.sayHello());
+      unawaited(discovery
+          .start(alias: identity.alias, port: node.port, platform: node.platform)
+          .catchError((Object e) => discoveryError = e.toString()));
+      // Odświeżamy wpis autostartu (ścieżka do aplikacji mogła się zmienić).
+      if (Autostart.supported) unawaited(Autostart.setEnabled(autoStart).catchError((_) {}));
+      unawaited(refreshLocalAddresses());
     } catch (e) {
       startupError = e.toString();
       notifyListeners();

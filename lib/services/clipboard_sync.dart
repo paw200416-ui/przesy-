@@ -1,9 +1,25 @@
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 
 import '../core/node.dart';
+import 'native_paste.dart';
+
+typedef _SeqNative = Uint32 Function();
+typedef _SeqDart = int Function();
+
+/// Numer zmiany schowka Windows: odczyt bez otwierania schowka, więc nie
+/// blokujemy go innym programom (Ctrl+V w Excelu itp.).
+int Function()? _windowsClipboardSequence() {
+  if (!Platform.isWindows) return null;
+  try {
+    return DynamicLibrary.open('user32.dll').lookupFunction<_SeqNative, _SeqDart>('GetClipboardSequenceNumber');
+  } catch (_) {
+    return null;
+  }
+}
 
 /// Wspólny schowek tekstu.
 ///
@@ -31,6 +47,11 @@ class ClipboardSync {
   StreamSubscription<({String deviceId, String text})>? _sub;
   String? _last;
   bool _busy = false;
+  final int Function()? _winSeq = _windowsClipboardSequence();
+  int? _lastStamp;
+
+  /// Tani znacznik zmiany schowka (Windows, macOS); null, gdy niedostępny.
+  Future<int?> _stamp() async => _winSeq?.call() ?? await NativePaste.macChangeCount();
 
   static bool get canWatch => Platform.isMacOS || Platform.isWindows || Platform.isLinux;
 
@@ -45,6 +66,7 @@ class ClipboardSync {
     });
     if (canWatch) {
       // Zawartość schowka sprzed włączenia nie jest wysyłana.
+      _lastStamp = await _stamp();
       _last = await _read();
       _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
     }
@@ -69,6 +91,10 @@ class ClipboardSync {
     if (_busy) return;
     _busy = true;
     try {
+      // Schowek czytamy tylko, gdy się zmienił.
+      final stamp = await _stamp();
+      if (stamp != null && stamp == _lastStamp) return;
+      _lastStamp = stamp;
       final text = await _read();
       if (text == null || text.isEmpty || text == _last) return;
       _last = text;

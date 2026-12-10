@@ -33,6 +33,9 @@ class Protocol {
   static const String pathClipboard = '/api/v1/clipboard';
   static const String pathHello = '/api/v1/hello';
 
+  /// Druga kopia aplikacji na tym samym komputerze prosi o pokazanie okna.
+  static const String pathShow = '/api/v1/show';
+
   /// Wszystko pod tym prefiksem obsługuje synchronizacja folderów.
   static const String pathSyncPrefix = '/api/v1/sync/';
 

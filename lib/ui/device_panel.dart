@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import '../core/models.dart';
 import '../core/node.dart';
+import '../services/native_paste.dart';
 import 'preview.dart';
 import 'sync_page.dart';
 import 'util.dart';
@@ -55,6 +58,50 @@ class _DevicePanelState extends State<DevicePanel> {
     if (paths.isEmpty) return;
     final errors = await state.sendFiles(device.id, paths);
     if (errors.isNotEmpty) _toast('Nie wysłano: ${errors.join('; ')}');
+  }
+
+  bool _pasting = false;
+
+  Future<void> _paste() async {
+    if (_pasting) return;
+    _pasting = true;
+    try {
+      // Skopiowane pliki w Finderze mają też tekst (nazwę), więc najpierw pliki.
+      final macFiles = await NativePaste.macFiles();
+      if (macFiles.isNotEmpty) return await _confirmAndSend(macFiles);
+      final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      if (text != null && text.isNotEmpty) {
+        final value = _text.value;
+        final sel = value.selection.isValid
+            ? value.selection
+            : TextSelection.collapsed(offset: value.text.length);
+        _text.value = TextEditingValue(
+          text: value.text.replaceRange(sel.start, sel.end, text),
+          selection: TextSelection.collapsed(offset: sel.start + text.length),
+        );
+        return;
+      }
+      final paths = await NativePaste.filesOrImage();
+      if (paths.isNotEmpty) await _confirmAndSend(paths);
+    } finally {
+      _pasting = false;
+    }
+  }
+
+  Future<void> _confirmAndSend(List<String> paths) async {
+    final names = paths.map((x) => x.split(Platform.pathSeparator).last).toList();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Wysłać do ${device.alias}?'),
+        content: Text(names.length <= 5 ? names.join('\n') : '${names.take(5).join('\n')}\n… i ${names.length - 5} więcej'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+          FilledButton(autofocus: true, onPressed: () => Navigator.pop(context, true), child: const Text('Wyślij')),
+        ],
+      ),
+    );
+    if (ok == true) await _sendPaths(paths.where((x) => FileSystemEntity.isFileSync(x)).toList());
   }
 
   Future<void> _pickAndSend({bool media = false}) async {
@@ -143,6 +190,10 @@ class _DevicePanelState extends State<DevicePanel> {
                 bindings: {
                   // Enter wysyła, Shift+Enter robi nową linię (na komputerze).
                   if (isDesktop) const SingleActivator(LogicalKeyboardKey.enter): _sendText,
+                  // Wklejanie: tekst do pola, a pliki i obrazki jako wiadomość.
+                  if (isDesktop)
+                    SingleActivator(LogicalKeyboardKey.keyV, meta: Platform.isMacOS, control: !Platform.isMacOS):
+                        _paste,
                 },
                 child: TextField(
                   controller: _text,

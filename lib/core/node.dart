@@ -53,6 +53,9 @@ class PrzesylNode {
   /// Podpowiada aktualny adres urządzenia (np. z mDNS).
   AddressResolver? resolveAddress;
 
+  /// Wywoływane, gdy uruchomiono drugą kopię aplikacji na tym komputerze.
+  void Function()? onShowRequested;
+
   /// Synchronizacja folderów (ustawiana z zewnątrz).
   SyncRequestHandler? syncHandler;
 
@@ -593,6 +596,13 @@ class PrzesylNode {
           'fingerprint': identity.fingerprint,
           'version': Protocol.version,
         });
+      }
+      if (request.method == 'POST' && path == Protocol.pathShow) {
+        await request.drain<void>().catchError((_) {});
+        final local = request.connectionInfo?.remoteAddress.isLoopback ?? false;
+        if (!local) return _sendJson(request, 403, {'error': 'forbidden'});
+        onShowRequested?.call();
+        return _sendJson(request, 200, {'ok': true, 'id': identity.id});
       }
       if (request.method == 'POST' && path == Protocol.pathPair) {
         return await _handlePair(request);
