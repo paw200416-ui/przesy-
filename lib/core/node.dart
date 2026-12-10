@@ -30,6 +30,9 @@ class ActivePairCode {
 
 typedef AddressResolver = ({String host, int port})? Function(String deviceId);
 
+/// Obsługa zapytań pod [Protocol.pathSyncPrefix] od sparowanego urządzenia.
+typedef SyncRequestHandler = Future<void> Function(HttpRequest request, PairedDevice device, String action);
+
 /// Serce aplikacji: serwer HTTPS, klient, parowanie i przesyłanie.
 /// Czysty Dart (bez Fluttera), żeby dało się go testować.
 class PrzesylNode {
@@ -50,6 +53,9 @@ class PrzesylNode {
   /// Podpowiada aktualny adres urządzenia (np. z mDNS).
   AddressResolver? resolveAddress;
 
+  /// Synchronizacja folderów (ustawiana z zewnątrz).
+  SyncRequestHandler? syncHandler;
+
   final Map<String, PairedDevice> paired = {};
   final List<TransferItem> history = [];
   ActivePairCode? _pairCode;
@@ -68,6 +74,11 @@ class PrzesylNode {
 
   /// Zakończone odbiory (pliki i teksty).
   Stream<TransferItem> get received => _incoming.stream;
+
+  final StreamController<String> _unpaired = StreamController<String>.broadcast();
+
+  /// Id urządzenia, z którym właśnie usunięto parowanie.
+  Stream<String> get unpaired => _unpaired.stream;
 
   int _boundPort = 0;
   int get port => _boundPort;
@@ -146,6 +157,7 @@ class PrzesylNode {
     await _changes.close();
     await _incoming.close();
     await _clipboard.close();
+    await _unpaired.close();
   }
 
   // ------------------------------------------------------------------- zapis
@@ -351,6 +363,7 @@ class PrzesylNode {
       // Druga strona niedostępna: usuwamy tylko u nas.
     }
     paired.remove(deviceId);
+    _unpaired.add(deviceId);
     await _savePaired();
     _notify();
   }
@@ -605,6 +618,15 @@ class PrzesylNode {
         if (path == Protocol.pathFile) return await _handleFile(request, device);
         return await _handleUnpair(request, device);
       }
+      if (path.startsWith(Protocol.pathSyncPrefix) && syncHandler != null) {
+        final device = _authenticate(request);
+        if (device == null) {
+          await request.drain<void>().catchError((_) {});
+          return _sendJson(request, 401, {'error': 'unauthorized'});
+        }
+        await _rememberAddress(device, request);
+        return await syncHandler!(request, device, path.substring(Protocol.pathSyncPrefix.length));
+      }
       await request.drain<void>().catchError((_) {});
       return _sendJson(request, 404, {'error': 'not_found'});
     } catch (e) {
@@ -672,6 +694,7 @@ class PrzesylNode {
   Future<void> _handleUnpair(HttpRequest request, PairedDevice device) async {
     await request.drain<void>().catchError((_) {});
     paired.remove(device.id);
+    _unpaired.add(device.id);
     await _savePaired();
     _notify();
     return _sendJson(request, 200, {'ok': true});
@@ -820,6 +843,91 @@ class PrzesylNode {
     if (pendingCount(device.id) > 0) unawaited(flushOutbox(device.id));
   }
 
+  // ------------------------------------------- zapytania dla synchronizacji
+
+  /// Zapytanie JSON do sparowanego urządzenia (z uwierzytelnieniem).
+  Future<Map<String, dynamic>> deviceJson(
+    String deviceId,
+    String action, {
+    Map<String, String>? query,
+    Map<String, dynamic>? body,
+    Duration timeout = const Duration(seconds: 30),
+  }) {
+    final device = _requirePaired(deviceId);
+    final address = _addressOf(device);
+    return _jsonRequest(
+      'POST',
+      _uri(address.host, address.port, Protocol.pathSyncPrefix + action, query),
+      expectedFingerprint: device.fingerprint,
+      headers: _authHeaders(device),
+      body: body ?? const {},
+      timeout: timeout,
+    );
+  }
+
+  /// Pobiera plik z urządzenia do [target] (przez plik .part).
+  Future<void> deviceDownload(String deviceId, String action, Map<String, String> query, File target) async {
+    final device = _requirePaired(deviceId);
+    final address = _addressOf(device);
+    final client = _client(expectedFingerprint: device.fingerprint);
+    final part = File('${target.path}.przesyl-part');
+    try {
+      final request = await client.getUrl(_uri(address.host, address.port, Protocol.pathSyncPrefix + action, query));
+      _authHeaders(device).forEach(request.headers.set);
+      final response = await request.close();
+      if (response.statusCode != 200) {
+        await _readJson(response);
+        throw PrzesylException('Błąd pobierania (${response.statusCode}).');
+      }
+      await target.parent.create(recursive: true);
+      final sink = part.openWrite();
+      try {
+        await sink.addStream(response);
+      } finally {
+        await sink.close();
+      }
+      if (Platform.isWindows && await target.exists()) await target.delete();
+      await part.rename(target.path);
+    } on HandshakeException {
+      throw PrzesylException('Certyfikat drugiego urządzenia się nie zgadza.');
+    } catch (_) {
+      try {
+        if (await part.exists()) await part.delete();
+      } catch (_) {}
+      rethrow;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Wysyła plik [source] do urządzenia.
+  Future<Map<String, dynamic>> deviceUpload(
+      String deviceId, String action, Map<String, String> query, File source) async {
+    final device = _requirePaired(deviceId);
+    final address = _addressOf(device);
+    final client = _client(expectedFingerprint: device.fingerprint);
+    try {
+      final request = await client.postUrl(_uri(address.host, address.port, Protocol.pathSyncPrefix + action, query));
+      _authHeaders(device).forEach(request.headers.set);
+      request.headers.contentType = ContentType.binary;
+      request.contentLength = await source.length();
+      await request.addStream(source.openRead());
+      final response = await request.close();
+      return await _readJson(response);
+    } on HandshakeException {
+      throw PrzesylException('Certyfikat drugiego urządzenia się nie zgadza.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Odpowiedź JSON na zapytanie synchronizacji.
+  void sendJson(HttpRequest request, int status, Map<String, dynamic> body) => _sendJson(request, status, body);
+
+  /// Odczyt JSON z zapytania synchronizacji.
+  Future<Map<String, dynamic>> readBodyJson(HttpRequest request, {int maxBytes = 8 * 1024 * 1024}) =>
+      _readBodyJson(request, maxBytes: maxBytes);
+
   // ----------------------------------------------------------- pomocnicze
 
   PairedDevice _requirePaired(String deviceId) {
@@ -844,10 +952,11 @@ class PrzesylNode {
         HttpHeaders.authorizationHeader: 'Bearer ${device.outToken}',
       };
 
-  Uri _uri(String host, int port, String path) {
+  Uri _uri(String host, int port, String path, [Map<String, String>? query]) {
     // Adres IPv6 z identyfikatorem strefy (fe80::1%en0) nie mieści się w URI.
     final cleanHost = host.contains('%') ? host.substring(0, host.indexOf('%')) : host;
-    return Uri(scheme: 'https', host: cleanHost, port: port, path: path);
+    return Uri(
+        scheme: 'https', host: cleanHost, port: port, path: path, queryParameters: query?.isEmpty ?? true ? null : query);
   }
 
   HttpClient _client({String? expectedFingerprint, void Function(String fp)? onFingerprint}) {

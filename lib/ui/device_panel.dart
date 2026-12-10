@@ -7,6 +7,7 @@ import '../app_state.dart';
 import '../core/models.dart';
 import '../core/node.dart';
 import 'preview.dart';
+import 'sync_page.dart';
 import 'util.dart';
 
 /// Rozmowa z wybranym urządzeniem (jak w komunikatorze): dymki z tekstem,
@@ -218,6 +219,13 @@ class _DevicePanelState extends State<DevicePanel> {
                   Text('${platformLabel(device.platform)} · ${online ? 'w sieci' : 'niewidoczne'}',
                       style: theme.textTheme.bodySmall),
                 ]),
+              ),
+              TextButton.icon(
+                onPressed: () => SyncPage.open(context, state, device),
+                icon: const Icon(Icons.folder_copy_outlined),
+                label: Text(state.syncFoldersFor(device.id).isEmpty
+                    ? 'Synchronizuj folder'
+                    : 'Foldery (${state.syncFoldersFor(device.id).length})'),
               ),
               PopupMenuButton<String>(
                 onSelected: (v) {

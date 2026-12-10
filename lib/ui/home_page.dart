@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import 'device_panel.dart';
 import 'dialogs.dart';
+import 'sync_page.dart';
 import 'util.dart';
 
 class HomePage extends StatefulWidget {
@@ -150,6 +151,11 @@ class _HomePageState extends State<HomePage> {
                         style: Theme.of(context).textTheme.bodySmall),
                   ]),
                   actions: [
+                    IconButton(
+                      tooltip: 'Synchronizowane foldery',
+                      icon: const Icon(Icons.folder_copy_outlined),
+                      onPressed: () => SyncPage.open(context, state, selected),
+                    ),
                     PopupMenuButton<String>(
                       onSelected: (v) async {
                         if (v != 'unpair') return;

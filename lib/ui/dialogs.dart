@@ -242,3 +242,41 @@ class _RenameDialogState extends State<RenameDialog> {
     );
   }
 }
+
+/// Prośba o krótką nazwę (np. nowego folderu).
+class NameDialog extends StatefulWidget {
+  const NameDialog({super.key, required this.title, this.initial = ''});
+  final String title;
+  final String initial;
+
+  @override
+  State<NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<NameDialog> {
+  late final TextEditingController _c = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _c,
+        autofocus: true,
+        maxLength: 60,
+        decoration: const InputDecoration(border: OutlineInputBorder()),
+        onSubmitted: (v) => Navigator.of(context).pop(v),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Anuluj')),
+        FilledButton(onPressed: () => Navigator.of(context).pop(_c.text), child: const Text('Utwórz')),
+      ],
+    );
+  }
+}

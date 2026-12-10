@@ -9,6 +9,7 @@ import 'package:gal/gal.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'core/folder_sync.dart';
 import 'core/identity.dart';
 import 'core/models.dart';
 import 'core/node.dart';
@@ -38,6 +39,11 @@ class AppState extends ChangeNotifier {
   Stream<List<String>> get sharedFiles => _shared.stream;
   IncomingFiles? _incoming;
 
+  /// Synchronizacja folderów.
+  FolderSyncService? folderSync;
+  StreamSubscription<void>? _syncChanges;
+  Set<String> _onlineBefore = {};
+
   StreamSubscription<void>? _nodeChanges;
   StreamSubscription<TransferItem>? _nodeReceived;
 
@@ -66,6 +72,12 @@ class AppState extends ChangeNotifier {
             // Druga strona zmieniła nazwę (albo była to stara nazwa „localhost”).
             unawaited(node.updateAlias(nearby.id, nearby.alias));
           }
+          // Urządzenie, które właśnie pojawiło się w sieci: synchronizujemy foldery.
+          final online = discovery.devices.keys.toSet();
+          for (final id in online.difference(_onlineBefore)) {
+            folderSync?.deviceOnline(id);
+          }
+          _onlineBefore = online;
           notifyListeners();
         },
       );
@@ -94,6 +106,15 @@ class AppState extends ChangeNotifier {
       // Odświeżamy wpis autostartu (ścieżka do aplikacji mogła się zmienić).
       if (Autostart.supported) await Autostart.setEnabled(autoStart);
       unawaited(node.sayHello());
+      final sync = FolderSyncService(
+        node: node,
+        dataDir: dataDir,
+        defaultLocation: (name) => p.join(syncRootPath, name),
+        isOnline: isOnline,
+      );
+      folderSync = sync;
+      _syncChanges = sync.changes.listen((_) => notifyListeners());
+      await sync.start();
       if (IncomingFiles.supported) {
         unawaited(IncomingFiles.cleanUp(dataDir));
         _incoming = IncomingFiles(onFiles: _shared.add)..start();
@@ -108,6 +129,35 @@ class AppState extends ChangeNotifier {
   // ------------------------------------------------- podgląd i zapisywanie
 
   Directory? _saveDir;
+
+  /// Gdzie trafiają foldery synchronizowane zaproponowane przez drugie
+  /// urządzenie (na iPhonie widoczne w aplikacji Pliki).
+  String get syncRootPath => (Platform.isIOS || Platform.isAndroid)
+      ? p.join(p.dirname(saveDirPath), 'Synchronizacja')
+      : p.join(saveDirPath, 'Synchronizacja');
+
+  List<SyncFolder> syncFoldersFor(String deviceId) => folderSync?.foldersFor(deviceId) ?? const [];
+
+  Future<void> addSyncFolder(String deviceId, String path) async {
+    await folderSync!.addFolder(deviceId, path);
+  }
+
+  /// iPhone: nowy folder w Plikach (Przesył › Synchronizacja › nazwa).
+  Future<void> addSyncFolderNamed(String deviceId, String name) async {
+    final dir = Directory(p.join(syncRootPath, sanitizeFileName(name)));
+    await dir.create(recursive: true);
+    await folderSync!.addFolder(deviceId, dir.path);
+  }
+
+  Future<void> removeSyncFolder(SyncFolder folder) => folderSync!.removeFolder(folder);
+  Future<void> changeSyncFolderPath(SyncFolder folder, String path) => folderSync!.changePath(folder, path);
+  Future<void> syncFolderNow(SyncFolder folder) async {
+    if (folder.owner) {
+      await folderSync!.syncNow(folder);
+    } else {
+      await folderSync!.syncAllOnline();
+    }
+  }
 
   /// Folder, do którego trafiają zapisane pliki.
   String get saveDirPath => _saveDir?.path ?? '';
@@ -175,6 +225,7 @@ class AppState extends ChangeNotifier {
 
   /// Porządne zamknięcie (zapis historii) przed wyjściem z aplikacji.
   Future<void> shutdown() async {
+    await folderSync?.stop();
     await _clipboard?.stop();
     await discovery?.stop();
     await node?.stop();
@@ -312,6 +363,7 @@ class AppState extends ChangeNotifier {
       await refreshLocalAddresses();
       unawaited(n.sayHello());
       unawaited(_incoming?.check());
+      unawaited(folderSync?.syncAllOnline());
     } catch (e) {
       startupError = e.toString();
       notifyListeners();
@@ -403,6 +455,8 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _nodeChanges?.cancel();
+    _syncChanges?.cancel();
+    folderSync?.stop();
     _nodeReceived?.cancel();
     _clipboard?.stop();
     _clipboardReceived.close();

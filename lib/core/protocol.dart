@@ -33,6 +33,9 @@ class Protocol {
   static const String pathClipboard = '/api/v1/clipboard';
   static const String pathHello = '/api/v1/hello';
 
+  /// Wszystko pod tym prefiksem obsługuje synchronizacja folderów.
+  static const String pathSyncPrefix = '/api/v1/sync/';
+
   /// Co ile próbujemy dostarczyć zaległe wiadomości.
   static const Duration outboxRetry = Duration(seconds: 20);
 
