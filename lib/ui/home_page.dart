@@ -106,7 +106,31 @@ class _HomePageState extends State<HomePage> {
               child: Scaffold(
                 appBar: AppBar(
                   leading: BackButton(onPressed: () => state.select(null)),
-                  title: Text(selected.alias),
+                  title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(selected.alias),
+                    Text(state.isOnline(selected.id) ? 'w sieci' : 'niewidoczne',
+                        style: Theme.of(context).textTheme.bodySmall),
+                  ]),
+                  actions: [
+                    PopupMenuButton<String>(
+                      onSelected: (v) async {
+                        if (v != 'unpair') return;
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (context) => AlertDialog(
+                            title: Text('Usunąć parowanie z „${selected.alias}”?'),
+                            content: const Text('Żeby znów przesyłać, trzeba będzie sparować urządzenia kodem.'),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Anuluj')),
+                              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Usuń')),
+                            ],
+                          ),
+                        );
+                        if (ok == true) await state.unpair(selected.id);
+                      },
+                      itemBuilder: (_) => const [PopupMenuItem(value: 'unpair', child: Text('Usuń parowanie'))],
+                    ),
+                  ],
                 ),
                 body: DevicePanel(key: ValueKey(selected.id), state: state, device: selected, showHeader: false),
               ),

@@ -77,12 +77,14 @@ class PrzesylNode {
 
   void _notify() {
     if (!_changes.isClosed) _changes.add(null);
+    if (_server != null) saveHistorySoon();
   }
 
   // ---------------------------------------------------------------- start/stop
 
   Future<void> start() async {
     await _loadPaired();
+    await _loadHistory();
     final context = identity.securityContext();
     _server = await _bind(context, preferredPort) ?? await _bind(context, 0);
     if (_server == null) {
@@ -133,6 +135,7 @@ class PrzesylNode {
   Future<void> debugKillServerSocket() async => _server?.close(force: true);
 
   Future<void> stop() async {
+    await saveHistoryNow();
     await _server?.close(force: true);
     _server = null;
     await _changes.close();
@@ -166,6 +169,52 @@ class PrzesylNode {
       flush: true,
     );
     await tmp.rename(_pairedFile.path);
+  }
+
+  File get _historyFile => File(p.join(dataDir.path, 'history.json'));
+  Timer? _historySaveTimer;
+
+  Future<void> _loadHistory() async {
+    history.clear();
+    if (!await _historyFile.exists()) return;
+    try {
+      final list = jsonDecode(await _historyFile.readAsString()) as List<dynamic>;
+      for (final entry in list) {
+        final item = TransferItem.fromJson(entry as Map<String, dynamic>);
+        if (item == null) continue;
+        if (item.status == TransferStatus.inProgress) {
+          item.status = TransferStatus.failed;
+          item.error = 'Przerwano (aplikacja została zamknięta).';
+        }
+        // Niezapisane pliki z poprzedniego uruchomienia już nie istnieją.
+        if (item.kind == TransferKind.file &&
+            item.direction == TransferDirection.incoming &&
+            !item.saved &&
+            (item.path == null || !File(item.path!).existsSync())) {
+          item.discarded = true;
+        }
+        history.add(item);
+      }
+    } catch (_) {
+      // Uszkodzona historia: zaczynamy od pustej.
+    }
+  }
+
+  /// Zapisuje historię rozmów (z małym opóźnieniem, żeby nie pisać
+  /// na dysk przy każdym kawałku pliku).
+  void saveHistorySoon() {
+    _historySaveTimer?.cancel();
+    _historySaveTimer = Timer(const Duration(milliseconds: 500), saveHistoryNow);
+  }
+
+  Future<void> saveHistoryNow() async {
+    _historySaveTimer?.cancel();
+    try {
+      await dataDir.create(recursive: true);
+      final tmp = File('${_historyFile.path}.tmp');
+      await tmp.writeAsString(jsonEncode(history.map((h) => h.toJson()).toList()), flush: true);
+      await tmp.rename(_historyFile.path);
+    } catch (_) {}
   }
 
   // ---------------------------------------------------------------- parowanie
@@ -337,6 +386,18 @@ class PrzesylNode {
       body: {'text': text},
       timeout: const Duration(seconds: 4),
     );
+    // Do rozmowy trafia dopiero schowek, który dotarł.
+    final item = TransferItem(
+      direction: TransferDirection.outgoing,
+      kind: TransferKind.clipboard,
+      deviceId: device.id,
+      deviceAlias: device.alias,
+      title: _preview(text),
+      text: text,
+      size: utf8.encode(text).length,
+    )..status = TransferStatus.done;
+    _addHistory(item);
+    _notify();
   }
 
   Future<void> sendFile(String deviceId, String path) async {
@@ -495,6 +556,17 @@ class PrzesylNode {
     final body = await _readBodyJson(request, maxBytes: Protocol.maxClipboardBytes + 1024);
     final text = body['text'];
     if (text is! String) return _sendJson(request, 400, {'error': 'bad_request'});
+    final item = TransferItem(
+      direction: TransferDirection.incoming,
+      kind: TransferKind.clipboard,
+      deviceId: device.id,
+      deviceAlias: device.alias,
+      title: _preview(text),
+      text: text,
+      size: utf8.encode(text).length,
+    )..status = TransferStatus.done;
+    _addHistory(item);
+    _notify();
     if (!_clipboard.isClosed) _clipboard.add((deviceId: device.id, text: text));
     return _sendJson(request, 200, {'ok': true});
   }
@@ -738,7 +810,7 @@ class PrzesylNode {
 
   void _addHistory(TransferItem item) {
     history.insert(0, item);
-    if (history.length > 200) history.removeRange(200, history.length);
+    if (history.length > 1000) history.removeRange(1000, history.length);
   }
 
   String _cleanAlias(Object? raw) {

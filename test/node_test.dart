@@ -185,14 +185,15 @@ void main() {
     expect((await onPc).text, 'po powrocie');
   });
 
-  test('schowek dociera i nie trafia do historii', () async {
+  test('schowek dociera i trafia do rozmowy po obu stronach', () async {
     await pair();
     final onPc = pc.clipboardReceived.first;
     await mac.sendClipboard(pc.identity.id, 'skopiowane na Macu ✂');
     final got = await onPc;
     expect(got.text, 'skopiowane na Macu ✂');
     expect(got.deviceId, mac.identity.id);
-    expect(pc.history, isEmpty);
+    expect(pc.history.single.kind, TransferKind.clipboard);
+    expect(mac.history.single.kind, TransferKind.clipboard);
   });
 
   test('schowek od niesparowanego jest odrzucany', () async {
@@ -214,6 +215,15 @@ void main() {
     } finally {
       await intruder.stop();
     }
+  });
+
+  test('rozmowa zostaje po ponownym uruchomieniu', () async {
+    await pair();
+    await mac.sendText(pc.identity.id, 'pierwsza wiadomość');
+    await pc.stop();
+    pc = await makeNode(root, 'pc');
+    expect(pc.history.single.text, 'pierwsza wiadomość');
+    expect(pc.history.single.direction, TransferDirection.incoming);
   });
 
   group('sanitizeFileName', () {

@@ -61,6 +61,9 @@ class DeviceIdentity {
 }
 
 String defaultAlias() {
+  // iOS zwraca jako nazwę hosta „localhost”.
+  if (Platform.isIOS) return 'iPhone';
+  if (Platform.isAndroid) return 'Telefon';
   var host = Platform.localHostname;
   host = host.replaceAll(RegExp(r'\.local$'), '');
   if (host.isEmpty) host = Platform.operatingSystem;
@@ -73,7 +76,12 @@ Future<DeviceIdentity> loadOrCreateIdentity(Directory dir, {String? alias}) asyn
   if (await file.exists()) {
     try {
       final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      return DeviceIdentity.fromJson(json);
+      final identity = DeviceIdentity.fromJson(json);
+      if (identity.alias == 'localhost') {
+        identity.alias = defaultAlias();
+        await saveIdentity(dir, identity);
+      }
+      return identity;
     } catch (_) {
       // Uszkodzony plik: tworzymy nową tożsamość (sparowane urządzenia
       // trzeba będzie sparować ponownie).

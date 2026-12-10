@@ -9,7 +9,8 @@ import '../core/node.dart';
 import 'preview.dart';
 import 'util.dart';
 
-/// Panel wybranego urządzenia: wysyłanie plików i tekstu oraz historia.
+/// Rozmowa z wybranym urządzeniem (jak w komunikatorze): dymki z tekstem,
+/// schowkiem, zdjęciami i plikami, a na dole pole do pisania.
 class DevicePanel extends StatefulWidget {
   const DevicePanel({super.key, required this.state, required this.device, this.showHeader = true});
   final AppState state;
@@ -22,6 +23,7 @@ class DevicePanel extends StatefulWidget {
 
 class _DevicePanelState extends State<DevicePanel> {
   final _text = TextEditingController();
+  final _focus = FocusNode();
   bool _dragging = false;
   bool _sendingText = false;
 
@@ -29,8 +31,15 @@ class _DevicePanelState extends State<DevicePanel> {
   PairedDevice get device => widget.device;
 
   @override
+  void initState() {
+    super.initState();
+    _text.addListener(() => setState(() {}));
+  }
+
+  @override
   void dispose() {
     _text.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -47,23 +56,24 @@ class _DevicePanelState extends State<DevicePanel> {
 
   Future<void> _pickAndSend({bool media = false}) async {
     final files = await FilePicker.pickFiles(type: media ? FileType.media : FileType.any);
-    final paths = [
+    await _sendPaths([
       for (final f in files)
         if (f.path != null) f.path!,
-    ];
-    await _sendPaths(paths);
+    ]);
   }
 
-  Future<void> _sendText(String text) async {
-    if (text.trim().isEmpty) return;
+  Future<void> _sendText() async {
+    final text = _text.text;
+    if (text.trim().isEmpty || _sendingText) return;
     setState(() => _sendingText = true);
+    _text.clear();
     try {
       await state.sendText(device.id, text);
-      if (text == _text.text) _text.clear();
     } catch (e) {
       _toast(e is PrzesylException ? e.message : e.toString());
     } finally {
       if (mounted) setState(() => _sendingText = false);
+      _focus.requestFocus();
     }
   }
 
@@ -74,7 +84,11 @@ class _DevicePanelState extends State<DevicePanel> {
       _toast('Schowek nie zawiera tekstu.');
       return;
     }
-    await _sendText(text);
+    try {
+      await state.node!.sendClipboard(device.id, text);
+    } catch (e) {
+      _toast(e is PrzesylException ? e.message : e.toString());
+    }
   }
 
   Future<void> _confirmUnpair() async {
@@ -92,114 +106,190 @@ class _DevicePanelState extends State<DevicePanel> {
     if (ok == true) await state.unpair(device.id);
   }
 
+  Widget _composer(ThemeData theme) {
+    final canSend = _text.text.trim().isNotEmpty && !_sendingText;
+    return Material(
+      color: theme.colorScheme.surface,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            PopupMenuButton<String>(
+              tooltip: 'Załącz',
+              icon: Icon(Icons.add_circle, color: theme.colorScheme.primary, size: 28),
+              onSelected: (v) {
+                switch (v) {
+                  case 'files':
+                    _pickAndSend();
+                  case 'media':
+                    _pickAndSend(media: true);
+                  case 'clipboard':
+                    _sendClipboard();
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'media', child: ListTile(leading: Icon(Icons.photo), title: Text('Zdjęcia i wideo'))),
+                PopupMenuItem(value: 'files', child: ListTile(leading: Icon(Icons.attach_file), title: Text('Pliki'))),
+                PopupMenuItem(
+                    value: 'clipboard', child: ListTile(leading: Icon(Icons.content_paste), title: Text('Mój schowek'))),
+              ],
+            ),
+            Expanded(
+              child: CallbackShortcuts(
+                bindings: {
+                  // Enter wysyła, Shift+Enter robi nową linię (na komputerze).
+                  if (isDesktop) const SingleActivator(LogicalKeyboardKey.enter): _sendText,
+                },
+                child: TextField(
+                  controller: _text,
+                  focusNode: _focus,
+                  minLines: 1,
+                  maxLines: 6,
+                  textInputAction: isDesktop ? TextInputAction.newline : TextInputAction.newline,
+                  decoration: InputDecoration(
+                    hintText: 'Napisz wiadomość…',
+                    filled: true,
+                    fillColor: theme.colorScheme.surfaceContainerHighest,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: BorderSide.none),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: 'Wyślij',
+              icon: Icon(Icons.send, color: canSend ? theme.colorScheme.primary : theme.disabledColor),
+              onPressed: canSend ? _sendText : null,
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final online = state.isOnline(device.id);
-    final history = state.historyFor(device.id);
+    final history = state.historyFor(device.id); // najnowsze pierwsze
 
-    final box = AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      height: 150,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        color: _dragging ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHighest,
-        border: Border.all(color: _dragging ? theme.colorScheme.primary : theme.colorScheme.outlineVariant, width: 2),
-      ),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.upload_file, size: 40, color: theme.colorScheme.primary),
-            const SizedBox(height: 8),
-            Text(isDesktop ? 'Przeciągnij tu pliki' : 'Wyślij pliki lub zdjęcia', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
-                OutlinedButton(onPressed: () => _pickAndSend(), child: const Text('Wybierz pliki')),
-                if (!isDesktop)
-                  OutlinedButton(onPressed: () => _pickAndSend(media: true), child: const Text('Zdjęcia')),
-              ],
+    final messages = history.isEmpty
+        ? Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Text(
+                isDesktop
+                    ? 'Napisz wiadomość albo przeciągnij tu pliki.\nSkopiowany tekst (⌘C / Ctrl+C) też trafi do rozmowy.'
+                    : 'Napisz wiadomość albo stuknij +, żeby wysłać zdjęcia i pliki.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
             ),
-          ],
-        ),
-      ),
-    );
-
-    final dropZone = !isDesktop
-        ? box
-        : DropTarget(
-            enable: isDesktop,
-            onDragEntered: (_) => setState(() => _dragging = true),
-            onDragExited: (_) => setState(() => _dragging = false),
-            onDragDone: (detail) {
-              setState(() => _dragging = false);
-              final paths = [
-                for (final f in detail.files)
-                  if (f is! DropItemDirectory) f.path,
-              ];
-              if (paths.length < detail.files.length) {
-                _toast('Foldery pomijam: wysyłanie folderów będzie razem z synchronizacją.');
-              }
-              _sendPaths(paths);
+          )
+        : ListView.builder(
+            reverse: true,
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+            itemCount: history.length,
+            itemBuilder: (context, i) {
+              final item = history[i];
+              final older = i + 1 < history.length ? history[i + 1] : null;
+              final showDay = older == null || !_sameDay(older.time, item.time);
+              return Column(children: [
+                if (showDay) _DaySeparator(item.time),
+                MessageBubble(state: state, item: item, onToast: _toast),
+              ]);
             },
-            child: box,
           );
 
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        if (widget.showHeader)
-          Row(
-            children: [
-              Expanded(child: Text(device.alias, style: theme.textTheme.headlineSmall)),
+    final body = Column(children: [
+      if (widget.showHeader)
+        Material(
+          color: theme.colorScheme.surface,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+            child: Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(device.alias, style: theme.textTheme.titleLarge),
+                  Text('${platformLabel(device.platform)} · ${online ? 'w sieci' : 'niewidoczne'}',
+                      style: theme.textTheme.bodySmall),
+                ]),
+              ),
               PopupMenuButton<String>(
                 onSelected: (v) {
                   if (v == 'unpair') _confirmUnpair();
                 },
                 itemBuilder: (_) => const [PopupMenuItem(value: 'unpair', child: Text('Usuń parowanie'))],
               ),
-            ],
+            ]),
           ),
-        Text(
-          '${platformLabel(device.platform)} · ${online ? 'w sieci' : 'niewidoczne — wyślę na ostatni znany adres'}',
-          style: theme.textTheme.bodySmall,
         ),
-        const SizedBox(height: 16),
-        dropZone,
-        const SizedBox(height: 16),
-        TextField(
-          controller: _text,
-          minLines: 2,
-          maxLines: 6,
-          decoration: const InputDecoration(labelText: 'Tekst do wysłania', border: OutlineInputBorder()),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            FilledButton.icon(
-              icon: const Icon(Icons.send),
-              label: const Text('Wyślij tekst'),
-              onPressed: _sendingText ? null : () => _sendText(_text.text),
+      if (widget.showHeader) const Divider(height: 1),
+      Expanded(child: messages),
+      const Divider(height: 1),
+      _composer(theme),
+    ]);
+
+    if (!isDesktop) return body;
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _dragging = true),
+      onDragExited: (_) => setState(() => _dragging = false),
+      onDragDone: (detail) {
+        setState(() => _dragging = false);
+        final paths = [
+          for (final f in detail.files)
+            if (f is! DropItemDirectory) f.path,
+        ];
+        if (paths.length < detail.files.length) {
+          _toast('Foldery pomijam: wysyłanie folderów będzie razem z synchronizacją.');
+        }
+        _sendPaths(paths);
+      },
+      child: Stack(children: [
+        body,
+        if (_dragging)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Container(
+                margin: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer.withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: theme.colorScheme.primary, width: 2),
+                ),
+                child: Center(
+                  child: Text('Upuść, żeby wysłać do ${device.alias}', style: theme.textTheme.titleLarge),
+                ),
+              ),
             ),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.content_paste),
-              label: const Text('Wyślij zawartość schowka'),
-              onPressed: _sendingText ? null : _sendClipboard,
-            ),
-            if (!widget.showHeader) TextButton(onPressed: _confirmUnpair, child: const Text('Usuń parowanie')),
-          ],
-        ),
-        const SizedBox(height: 24),
-        Text('Historia', style: theme.textTheme.titleMedium),
-        const SizedBox(height: 8),
-        if (history.isEmpty) const Text('Jeszcze nic nie przesłano.'),
-        for (final item in history) HistoryTile(state: state, item: item, onToast: _toast),
-      ],
+          ),
+      ]),
+    );
+  }
+
+  static bool _sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+}
+
+class _DaySeparator extends StatelessWidget {
+  const _DaySeparator(this.time);
+  final DateTime time;
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(time.year, time.month, time.day);
+    final diff = today.difference(day).inDays;
+    final label = diff == 0
+        ? 'Dzisiaj'
+        : diff == 1
+            ? 'Wczoraj'
+            : '${time.day.toString().padLeft(2, '0')}.${time.month.toString().padLeft(2, '0')}.${time.year}';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Text(label, style: Theme.of(context).textTheme.labelSmall),
     );
   }
 }
-

@@ -133,12 +133,10 @@ class AppState extends ChangeNotifier {
 
   List<String> _clipboardTargets() {
     final n = node;
-    final d = discovery;
     if (n == null) return [];
-    return [
-      for (final device in n.paired.values)
-        if (d == null || d.lastError != null || d.devices.containsKey(device.id)) device.id,
-    ];
+    // Wysyłamy do wszystkich sparowanych: urządzenie niewidoczne przez
+    // Bonjour (np. na hotspocie) często i tak odpowiada pod ostatnim adresem.
+    return n.paired.keys.toList();
   }
 
   Future<void> _applyClipboardSetting() async {
@@ -196,6 +194,7 @@ class AppState extends ChangeNotifier {
       }
       await Gal.putImage(source);
       item.saved = true;
+      node?.saveHistorySoon();
       notifyListeners();
       return;
     }
@@ -211,6 +210,7 @@ class AppState extends ChangeNotifier {
     }
     item.path = target;
     item.saved = true;
+    node?.saveHistorySoon();
     notifyListeners();
   }
 
@@ -222,6 +222,7 @@ class AppState extends ChangeNotifier {
       await File(path).delete();
     } catch (_) {}
     item.discarded = true;
+    node?.saveHistorySoon();
     notifyListeners();
   }
 

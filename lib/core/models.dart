@@ -69,11 +69,11 @@ class NearbyDevice {
 
 enum TransferDirection { incoming, outgoing }
 
-enum TransferKind { file, text }
+enum TransferKind { file, text, clipboard }
 
 enum TransferStatus { inProgress, done, failed }
 
-/// Wpis w historii przesyłania.
+/// Wiadomość w rozmowie z urządzeniem (tekst, schowek albo plik).
 class TransferItem {
   TransferItem({
     required this.direction,
@@ -84,7 +84,8 @@ class TransferItem {
     this.size = 0,
     this.path,
     this.text,
-  }) : time = DateTime.now();
+    DateTime? time,
+  }) : time = time ?? DateTime.now();
 
   final TransferDirection direction;
   final TransferKind kind;
@@ -105,8 +106,49 @@ class TransferItem {
   /// Odebrany plik zapisany na stałe (dotąd leży w folderze tymczasowym).
   bool saved = false;
 
-  /// Odebrany plik usunięty bez zapisywania.
+  /// Odebrany plik usunięty bez zapisywania (albo wygasł po zamknięciu aplikacji).
   bool discarded = false;
 
   double get progress => size <= 0 ? 0 : (transferred / size).clamp(0, 1).toDouble();
+
+  Map<String, dynamic> toJson() => {
+        'direction': direction.name,
+        'kind': kind.name,
+        'deviceId': deviceId,
+        'deviceAlias': deviceAlias,
+        'title': title,
+        'size': size,
+        'path': path,
+        'text': text,
+        'time': time.toIso8601String(),
+        'transferred': transferred,
+        'status': status.name,
+        'error': error,
+        'saved': saved,
+        'discarded': discarded,
+      };
+
+  static TransferItem? fromJson(Map<String, dynamic> json) {
+    try {
+      final item = TransferItem(
+        direction: TransferDirection.values.byName(json['direction'] as String),
+        kind: TransferKind.values.byName(json['kind'] as String),
+        deviceId: json['deviceId'] as String,
+        deviceAlias: json['deviceAlias'] as String? ?? '',
+        title: json['title'] as String? ?? '',
+        size: json['size'] as int? ?? 0,
+        path: json['path'] as String?,
+        text: json['text'] as String?,
+        time: DateTime.tryParse(json['time'] as String? ?? ''),
+      );
+      item.transferred = json['transferred'] as int? ?? 0;
+      item.status = TransferStatus.values.byName(json['status'] as String? ?? 'failed');
+      item.error = json['error'] as String?;
+      item.saved = json['saved'] == true;
+      item.discarded = json['discarded'] == true;
+      return item;
+    } catch (_) {
+      return null;
+    }
+  }
 }
