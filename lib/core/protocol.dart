@@ -30,6 +30,10 @@ class Protocol {
   static const String pathUnpair = '/api/v1/unpair';
   static const String pathText = '/api/v1/text';
   static const String pathFile = '/api/v1/file';
+  static const String pathClipboard = '/api/v1/clipboard';
+
+  /// Maksymalny rozmiar schowka (bajty UTF-8).
+  static const int maxClipboardBytes = 1024 * 1024;
 
   /// Maksymalny rozmiar wiadomości tekstowej (bajty UTF-8).
   static const int maxTextBytes = 10 * 1024 * 1024;

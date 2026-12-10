@@ -185,6 +185,37 @@ void main() {
     expect((await onPc).text, 'po powrocie');
   });
 
+  test('schowek dociera i nie trafia do historii', () async {
+    await pair();
+    final onPc = pc.clipboardReceived.first;
+    await mac.sendClipboard(pc.identity.id, 'skopiowane na Macu ✂');
+    final got = await onPc;
+    expect(got.text, 'skopiowane na Macu ✂');
+    expect(got.deviceId, mac.identity.id);
+    expect(pc.history, isEmpty);
+  });
+
+  test('schowek od niesparowanego jest odrzucany', () async {
+    await pair();
+    final intruder = await makeNode(root, 'intruz2');
+    try {
+      final real = mac.paired[pc.identity.id]!;
+      intruder.paired[pc.identity.id] = PairedDevice(
+        id: real.id,
+        alias: real.alias,
+        platform: real.platform,
+        fingerprint: real.fingerprint,
+        outToken: newToken(),
+        inToken: newToken(),
+        lastHost: '127.0.0.1',
+        lastPort: pc.port,
+      );
+      await expectLater(intruder.sendClipboard(pc.identity.id, 'x'), throwsA(isA<PrzesylException>()));
+    } finally {
+      await intruder.stop();
+    }
+  });
+
   group('sanitizeFileName', () {
     test('usuwa ścieżki i niedozwolone znaki', () {
       expect(sanitizeFileName('../../etc/passwd'), 'passwd');

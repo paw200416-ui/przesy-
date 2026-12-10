@@ -19,6 +19,12 @@ w podglądzie systemu), a na stałe zapisać przyciskiem **Zapisz**: na komputer
 Niezapisane pliki znikają po zamknięciu aplikacji. Przełącznik „Zapisuj odebrane pliki od razu”
 wyłącza podgląd.
 
+## Wspólny schowek
+Włączony domyślnie (przełącznik „Wspólny schowek”). Na komputerze wystarczy skopiować tekst,
+a po chwili można go wkleić na innym sparowanym urządzeniu w tej samej sieci. iPhone odbiera
+schowek, gdy aplikacja jest otwarta, a swój wysyła przyciskiem „Wyślij mój schowek”
+(iOS nie pozwala czytać schowka w tle).
+
 ## Budowanie
 Wymaga Fluttera 3.50 lub nowszego.
 

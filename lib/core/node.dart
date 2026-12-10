@@ -57,6 +57,12 @@ class PrzesylNode {
 
   final StreamController<TransferItem> _incoming = StreamController<TransferItem>.broadcast();
 
+  final StreamController<({String deviceId, String text})> _clipboard =
+      StreamController<({String deviceId, String text})>.broadcast();
+
+  /// Schowek odebrany od sparowanego urządzenia.
+  Stream<({String deviceId, String text})> get clipboardReceived => _clipboard.stream;
+
   /// Zakończone odbiory (pliki i teksty).
   Stream<TransferItem> get received => _incoming.stream;
 
@@ -131,6 +137,7 @@ class PrzesylNode {
     _server = null;
     await _changes.close();
     await _incoming.close();
+    await _clipboard.close();
   }
 
   // ------------------------------------------------------------------- zapis
@@ -316,6 +323,22 @@ class PrzesylNode {
     }
   }
 
+  /// Wysyła schowek (bez wpisu w historii). Krótki limit czasu, bo to
+  /// dzieje się w tle i nie może blokować kolejnych kopiowań.
+  Future<void> sendClipboard(String deviceId, String text) async {
+    final device = _requirePaired(deviceId);
+    if (utf8.encode(text).length > Protocol.maxClipboardBytes) return;
+    final address = _addressOf(device);
+    await _jsonRequest(
+      'POST',
+      _uri(address.host, address.port, Protocol.pathClipboard),
+      expectedFingerprint: device.fingerprint,
+      headers: _authHeaders(device),
+      body: {'text': text},
+      timeout: const Duration(seconds: 4),
+    );
+  }
+
   Future<void> sendFile(String deviceId, String path) async {
     final device = _requirePaired(deviceId);
     final file = File(path);
@@ -381,7 +404,10 @@ class PrzesylNode {
         return await _handlePair(request);
       }
       if (request.method == 'POST' &&
-          (path == Protocol.pathText || path == Protocol.pathFile || path == Protocol.pathUnpair)) {
+          (path == Protocol.pathText ||
+              path == Protocol.pathFile ||
+              path == Protocol.pathUnpair ||
+              path == Protocol.pathClipboard)) {
         final device = _authenticate(request);
         if (device == null) {
           await request.drain<void>().catchError((_) {});
@@ -389,6 +415,7 @@ class PrzesylNode {
         }
         await _rememberAddress(device, request);
         if (path == Protocol.pathText) return await _handleText(request, device);
+        if (path == Protocol.pathClipboard) return await _handleClipboard(request, device);
         if (path == Protocol.pathFile) return await _handleFile(request, device);
         return await _handleUnpair(request, device);
       }
@@ -461,6 +488,14 @@ class PrzesylNode {
     paired.remove(device.id);
     await _savePaired();
     _notify();
+    return _sendJson(request, 200, {'ok': true});
+  }
+
+  Future<void> _handleClipboard(HttpRequest request, PairedDevice device) async {
+    final body = await _readBodyJson(request, maxBytes: Protocol.maxClipboardBytes + 1024);
+    final text = body['text'];
+    if (text is! String) return _sendJson(request, 400, {'error': 'bad_request'});
+    if (!_clipboard.isClosed) _clipboard.add((deviceId: device.id, text: text));
     return _sendJson(request, 200, {'ok': true});
   }
 

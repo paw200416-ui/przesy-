@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -12,6 +13,7 @@ import 'core/identity.dart';
 import 'core/models.dart';
 import 'core/node.dart';
 import 'core/protocol.dart';
+import 'services/clipboard_sync.dart';
 import 'services/discovery.dart';
 
 /// Stan całej aplikacji dla interfejsu.
@@ -63,6 +65,7 @@ class AppState extends ChangeNotifier {
       this.discovery = discovery;
       notifyListeners();
       await discovery.start(alias: identity.alias, port: node.port, platform: node.platform);
+      await _applyClipboardSetting();
       await refreshLocalAddresses();
     } catch (e) {
       startupError = e.toString();
@@ -98,16 +101,81 @@ class AppState extends ChangeNotifier {
       if (await file.exists()) {
         final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
         autoSave = json['autoSave'] == true;
+        clipboardSync = json['clipboardSync'] != false;
       }
     } catch (_) {}
+  }
+
+  Future<void> _saveSettings() async {
+    final dir = _dataDir;
+    if (dir == null) return;
+    await File(p.join(dir.path, 'settings.json'))
+        .writeAsString(jsonEncode({'autoSave': autoSave, 'clipboardSync': clipboardSync}));
   }
 
   Future<void> setAutoSave(bool value) async {
     autoSave = value;
     notifyListeners();
-    final dir = _dataDir;
-    if (dir == null) return;
-    await File(p.join(dir.path, 'settings.json')).writeAsString(jsonEncode({'autoSave': value}));
+    await _saveSettings();
+  }
+
+  // ------------------------------------------------------ wspólny schowek
+
+  /// Czy wspólny schowek jest włączony (domyślnie tak).
+  bool clipboardSync = true;
+  ClipboardSync? _clipboard;
+
+  final StreamController<({String deviceAlias, String text})> _clipboardReceived =
+      StreamController<({String deviceAlias, String text})>.broadcast();
+
+  /// Schowek odebrany z innego urządzenia (do krótkiego powiadomienia).
+  Stream<({String deviceAlias, String text})> get clipboardReceived => _clipboardReceived.stream;
+
+  List<String> _clipboardTargets() {
+    final n = node;
+    final d = discovery;
+    if (n == null) return [];
+    return [
+      for (final device in n.paired.values)
+        if (d == null || d.lastError != null || d.devices.containsKey(device.id)) device.id,
+    ];
+  }
+
+  Future<void> _applyClipboardSetting() async {
+    final n = node;
+    if (n == null) return;
+    if (clipboardSync) {
+      _clipboard ??= ClipboardSync(
+        node: n,
+        targets: _clipboardTargets,
+        onReceived: (id, text) {
+          final alias = n.paired[id]?.alias ?? 'urządzenia';
+          if (!_clipboardReceived.isClosed) _clipboardReceived.add((deviceAlias: alias, text: text));
+        },
+      );
+      await _clipboard!.start();
+    } else {
+      await _clipboard?.stop();
+    }
+  }
+
+  Future<void> setClipboardSync(bool value) async {
+    clipboardSync = value;
+    notifyListeners();
+    await _saveSettings();
+    await _applyClipboardSetting();
+  }
+
+  /// Ręczne wysłanie schowka do wszystkich (przycisk, głównie na iPhonie).
+  /// Zwraca liczbę urządzeń, które go przyjęły, albo null, gdy schowek pusty.
+  Future<int?> pushClipboardNow() async {
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (text == null || text.isEmpty) return null;
+    final n = node;
+    if (n == null) return 0;
+    final sync = _clipboard ??
+        ClipboardSync(node: n, targets: _clipboardTargets, onReceived: (_, _) {});
+    return sync.sendToAll(text);
   }
 
   static const _imageExtensions = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif'};
@@ -271,6 +339,8 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _nodeChanges?.cancel();
     _nodeReceived?.cancel();
+    _clipboard?.stop();
+    _clipboardReceived.close();
     discovery?.stop();
     node?.stop();
     _received.close();

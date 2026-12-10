@@ -18,6 +18,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   StreamSubscription<TransferItem>? _received;
+  StreamSubscription<({String deviceAlias, String text})>? _clipboard;
   AppLifecycleListener? _lifecycle;
 
   AppState get state => widget.state;
@@ -26,12 +27,21 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _received = state.received.listen(_onReceived);
+    _clipboard = state.clipboardReceived.listen((event) {
+      if (!mounted) return;
+      final preview = event.text.length > 40 ? '${event.text.substring(0, 40)}…' : event.text;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 2),
+        content: Text('Schowek z ${event.deviceAlias}: $preview'),
+      ));
+    });
     if (!isDesktop) _lifecycle = AppLifecycleListener(onResume: state.onResumed);
   }
 
   @override
   void dispose() {
     _received?.cancel();
+    _clipboard?.cancel();
     _lifecycle?.dispose();
     super.dispose();
   }
@@ -187,6 +197,35 @@ class DeviceList extends StatelessWidget {
             onPressed: () => showDialog<bool>(context: context, builder: (_) => ShowCodeDialog(state: state)),
           ),
         ),
+        SwitchListTile(
+          title: const Text('Wspólny schowek'),
+          subtitle: Text(!state.clipboardSync
+              ? 'Wyłączony'
+              : isDesktop
+                  ? 'Kopiujesz tutaj, wklejasz na innym urządzeniu'
+                  : 'Odbiera, gdy aplikacja jest otwarta'),
+          value: state.clipboardSync,
+          onChanged: state.setClipboardSync,
+        ),
+        if (!isDesktop && state.clipboardSync)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.content_paste_go),
+              label: const Text('Wyślij mój schowek'),
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                final count = await state.pushClipboardNow();
+                messenger.showSnackBar(SnackBar(
+                  content: Text(count == null
+                      ? 'Schowek jest pusty.'
+                      : count == 0
+                          ? 'Żadne urządzenie nie odebrało (czy jest włączone?).'
+                          : 'Wysłano schowek do $count urządz.'),
+                ));
+              },
+            ),
+          ),
         SwitchListTile(
           title: const Text('Zapisuj odebrane pliki od razu'),
           subtitle: Text(state.autoSave
