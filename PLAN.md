@@ -20,6 +20,10 @@ Tego samego używa LocalSend, więc łatwo podglądać rozwiązania.
 4. **Automatyczna synchronizacja folderów.** Wybrane foldery na Macu i PC (na iPhonie folder aplikacji w Plikach), plus powiadomienia, historia i autostart.
 Android później, na tej samej bazie kodu.
 
+## Na później
+- Przesyłanie przez internet: najprościej przez darmowy Tailscale (Przesył zapamiętuje adres 100.x), alternatywnie własny serwer pośredniczący. Na razie zostajemy przy sieci domowej (decyzja 10.12).
+- Android.
+
 ## Kolejność dalej (ustalona 10.12)
 1. Test na Windowsie (Mac ↔ Windows ↔ iPhone), gdy będzie dostęp do PC.
 2. Synchronizacja folderów (punkt 4 planu).
