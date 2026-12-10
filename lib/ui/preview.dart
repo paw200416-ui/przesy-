@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -144,12 +145,28 @@ class HistoryTile extends StatelessWidget {
   }
 }
 
-/// Podgląd pliku, którego nie umiemy pokazać sami: Quick Look na Macu,
-/// domyślna aplikacja na Windows, arkusz „Udostępnij” (z podglądem) na iPhonie.
+const _quickLook = MethodChannel('przesyl/quicklook');
+
+/// Podgląd pliku, którego nie umiemy pokazać sami: Quick Look na Macu
+/// i iPhonie (PDF, Word, Excel, PowerPoint...), domyślna aplikacja na Windows.
+/// Gdy Quick Look nie zna formatu, na telefonie pokazujemy arkusz „Udostępnij”.
 Future<void> systemPreview(BuildContext context, String path) async {
   if (Platform.isMacOS) {
     await Process.start('qlmanage', ['-p', path], mode: ProcessStartMode.detached);
-  } else if (Platform.isIOS || Platform.isAndroid) {
+    return;
+  }
+  if (Platform.isIOS) {
+    try {
+      final shown = await _quickLook.invokeMethod<bool>('preview', {'path': path});
+      if (shown == true) return;
+    } on PlatformException {
+      // Brak podglądu: niżej arkusz „Udostępnij”.
+    } on MissingPluginException {
+      // jw.
+    }
+  }
+  if (!context.mounted) return;
+  if (Platform.isIOS || Platform.isAndroid) {
     final box = context.findRenderObject() as RenderBox?;
     await SharePlus.instance.share(ShareParams(
       files: [XFile(path)],
