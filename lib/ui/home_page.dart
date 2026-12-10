@@ -38,7 +38,9 @@ class _HomePageState extends State<HomePage> {
 
   void _onReceived(TransferItem item) {
     if (!mounted) return;
-    final what = item.kind == TransferKind.text ? 'tekst' : 'plik „${item.title}”';
+    final what = item.kind == TransferKind.text
+        ? 'tekst'
+        : 'plik „${item.title}”${item.saved ? '' : ' (podgląd, niezapisany)'}';
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('Odebrano $what od ${item.deviceAlias}'),
       action: SnackBarAction(label: 'Pokaż', onPressed: () => state.select(item.deviceId)),
@@ -184,6 +186,14 @@ class DeviceList extends StatelessWidget {
             label: const Text('Pokaż kod parowania'),
             onPressed: () => showDialog<bool>(context: context, builder: (_) => ShowCodeDialog(state: state)),
           ),
+        ),
+        SwitchListTile(
+          title: const Text('Zapisuj odebrane pliki od razu'),
+          subtitle: Text(state.autoSave
+              ? 'Pliki trafiają prosto do folderu Przesyl'
+              : 'Najpierw podgląd, zapisujesz tylko to, co chcesz'),
+          value: state.autoSave,
+          onChanged: state.setAutoSave,
         ),
         const Divider(),
         _Header('Moje urządzenia'),

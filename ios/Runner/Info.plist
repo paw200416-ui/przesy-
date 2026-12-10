@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Przesył zapisuje odebrane zdjęcia w Twojej bibliotece Zdjęć, gdy klikniesz „Zapisz”.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Przesył łączy się z Twoimi urządzeniami w sieci lokalnej, żeby przesyłać pliki i tekst.</string>
 	<key>NSBonjourServices</key>

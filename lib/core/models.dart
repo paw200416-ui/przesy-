@@ -102,5 +102,11 @@ class TransferItem {
   TransferStatus status = TransferStatus.inProgress;
   String? error;
 
+  /// Odebrany plik zapisany na stałe (dotąd leży w folderze tymczasowym).
+  bool saved = false;
+
+  /// Odebrany plik usunięty bez zapisywania.
+  bool discarded = false;
+
   double get progress => size <= 0 ? 0 : (transferred / size).clamp(0, 1).toDouble();
 }

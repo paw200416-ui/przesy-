@@ -13,7 +13,11 @@ Plan projektu: [PLAN.md](PLAN.md).
    (Jeśli A się nie pojawia, użyj **Paruj przez adres IP**: adres jest w oknie z kodem.)
 4. Wybierz urządzenie z listy i przeciągnij pliki albo wpisz tekst.
 
-Odebrane pliki trafiają do `Pobrane/Przesyl`.
+Odebrane pliki najpierw można obejrzeć (zdjęcia i pliki tekstowe w aplikacji, PDF i inne
+w podglądzie systemu), a na stałe zapisać przyciskiem **Zapisz**: na komputerze do
+`Pobrane/Przesyl`, na iPhonie zdjęcia do Zdjęć, a resztę do Pliki → Przesyl → Odebrane.
+Niezapisane pliki znikają po zamknięciu aplikacji. Przełącznik „Zapisuj odebrane pliki od razu”
+wyłącza podgląd.
 
 ## Budowanie
 Wymaga Fluttera 3.50 lub nowszego.

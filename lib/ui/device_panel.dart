@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import '../core/models.dart';
 import '../core/node.dart';
+import 'preview.dart';
 import 'util.dart';
 
 /// Panel wybranego urządzenia: wysyłanie plików i tekstu oraz historia.
@@ -196,89 +197,9 @@ class _DevicePanelState extends State<DevicePanel> {
         Text('Historia', style: theme.textTheme.titleMedium),
         const SizedBox(height: 8),
         if (history.isEmpty) const Text('Jeszcze nic nie przesłano.'),
-        for (final item in history) _HistoryTile(item: item, onToast: _toast),
+        for (final item in history) HistoryTile(state: state, item: item, onToast: _toast),
       ],
     );
   }
 }
 
-class _HistoryTile extends StatelessWidget {
-  const _HistoryTile({required this.item, required this.onToast});
-  final TransferItem item;
-  final void Function(String) onToast;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final incoming = item.direction == TransferDirection.incoming;
-    final time = '${item.time.hour.toString().padLeft(2, '0')}:${item.time.minute.toString().padLeft(2, '0')}';
-    final status = switch (item.status) {
-      TransferStatus.inProgress => '${formatBytes(item.transferred)} / ${formatBytes(item.size)}',
-      TransferStatus.done => item.kind == TransferKind.file ? formatBytes(item.size) : 'tekst',
-      TransferStatus.failed => 'błąd: ${item.error ?? ''}',
-    };
-    final actions = <Widget>[
-      if (item.kind == TransferKind.text && item.text != null)
-        IconButton(
-          tooltip: 'Kopiuj',
-          icon: const Icon(Icons.copy),
-          onPressed: () {
-            Clipboard.setData(ClipboardData(text: item.text!));
-            onToast('Skopiowano do schowka');
-          },
-        ),
-      if (incoming && item.kind == TransferKind.file && item.status == TransferStatus.done && isDesktop) ...[
-        IconButton(tooltip: 'Otwórz', icon: const Icon(Icons.open_in_new), onPressed: () => openFile(item.path!)),
-        IconButton(
-          tooltip: 'Pokaż w folderze',
-          icon: const Icon(Icons.folder_open),
-          onPressed: () => revealFile(item.path!),
-        ),
-      ],
-    ];
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  incoming ? Icons.south_west : Icons.north_east,
-                  color: item.status == TransferStatus.failed ? theme.colorScheme.error : theme.colorScheme.primary,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.title.isEmpty ? '(pusty tekst)' : item.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        '$time · ${incoming ? 'odebrano' : 'wysłano'} · $status',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: item.status == TransferStatus.failed ? theme.colorScheme.error : null,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                ...actions,
-              ],
-            ),
-            if (item.status == TransferStatus.inProgress && item.kind == TransferKind.file)
-              Padding(
-                padding: const EdgeInsets.only(top: 8, right: 8),
-                child: LinearProgressIndicator(value: item.size == 0 ? null : item.progress),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}

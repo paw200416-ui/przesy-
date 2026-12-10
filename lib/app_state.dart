@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
+import 'package:gal/gal.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'core/identity.dart';
 import 'core/models.dart';
 import 'core/node.dart';
+import 'core/protocol.dart';
 import 'services/discovery.dart';
 
 /// Stan całej aplikacji dla interfejsu.
@@ -32,10 +36,12 @@ class AppState extends ChangeNotifier {
       final dataDir = await getApplicationSupportDirectory();
       _dataDir = dataDir;
       final identity = await loadOrCreateIdentity(dataDir);
+      _saveDir = await _receiveDir();
+      await _loadSettings(dataDir);
       final node = PrzesylNode(
         identity: identity,
         dataDir: dataDir,
-        downloadDir: await _receiveDir(),
+        downloadDir: await _prepareInbox(),
         platform: Platform.operatingSystem,
       );
       await node.start();
@@ -45,7 +51,14 @@ class AppState extends ChangeNotifier {
         return nearby == null ? null : (host: nearby.host, port: nearby.port);
       };
       _nodeChanges = node.changes.listen((_) => notifyListeners());
-      _nodeReceived = node.received.listen(_received.add);
+      _nodeReceived = node.received.listen((item) async {
+        if (autoSave && item.kind == TransferKind.file) {
+          try {
+            await saveItem(item);
+          } catch (_) {}
+        }
+        _received.add(item);
+      });
       this.node = node;
       this.discovery = discovery;
       notifyListeners();
@@ -57,7 +70,94 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Folder na odebrane pliki: Pobrane/Przesyl na komputerze,
+  // ------------------------------------------------- podgląd i zapisywanie
+
+  Directory? _saveDir;
+
+  /// Folder, do którego trafiają zapisane pliki.
+  String get saveDirPath => _saveDir?.path ?? '';
+
+  /// Czy zapisywać odebrane pliki od razu (bez podglądu).
+  bool autoSave = false;
+
+  /// Odebrane pliki najpierw trafiają do folderu tymczasowego. Przy starcie
+  /// aplikacji czyścimy go, więc niezapisane pliki nie zajmują miejsca.
+  static Future<Directory> _prepareInbox() async {
+    final temp = await getTemporaryDirectory();
+    final inbox = Directory(p.join(temp.path, 'przesyl-podglad'));
+    try {
+      if (await inbox.exists()) await inbox.delete(recursive: true);
+    } catch (_) {}
+    await inbox.create(recursive: true);
+    return inbox;
+  }
+
+  Future<void> _loadSettings(Directory dir) async {
+    try {
+      final file = File(p.join(dir.path, 'settings.json'));
+      if (await file.exists()) {
+        final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+        autoSave = json['autoSave'] == true;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setAutoSave(bool value) async {
+    autoSave = value;
+    notifyListeners();
+    final dir = _dataDir;
+    if (dir == null) return;
+    await File(p.join(dir.path, 'settings.json')).writeAsString(jsonEncode({'autoSave': value}));
+  }
+
+  static const _imageExtensions = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif'};
+  static const _textExtensions = {'.txt', '.csv', '.md', '.json', '.log', '.xml', '.yaml', '.yml', '.ini'};
+
+  static bool isImage(String path) => _imageExtensions.contains(p.extension(path).toLowerCase());
+  static bool isText(String path) => _textExtensions.contains(p.extension(path).toLowerCase());
+
+  /// Zapisuje odebrany plik na stałe. Na iPhonie zdjęcia trafiają do
+  /// aplikacji Zdjęcia, a pozostałe pliki do Pliki → Przesyl → Odebrane.
+  Future<void> saveItem(TransferItem item) async {
+    final source = item.path;
+    final saveDir = _saveDir;
+    if (source == null || saveDir == null || item.saved || item.discarded) return;
+    if (Platform.isIOS && isImage(source)) {
+      if (!await Gal.hasPermission() && !await Gal.requestPermission()) {
+        throw Exception('Brak zgody na dodawanie do Zdjęć (Ustawienia → Przesyl → Zdjęcia).');
+      }
+      await Gal.putImage(source);
+      item.saved = true;
+      notifyListeners();
+      return;
+    }
+    await saveDir.create(recursive: true);
+    final name = uniqueName(p.basename(source), (c) => File(p.join(saveDir.path, c)).existsSync());
+    final target = p.join(saveDir.path, name);
+    try {
+      await File(source).rename(target);
+    } on FileSystemException {
+      // Inny dysk: kopiujemy i usuwamy oryginał z folderu tymczasowego.
+      await File(source).copy(target);
+      await File(source).delete();
+    }
+    item.path = target;
+    item.saved = true;
+    notifyListeners();
+  }
+
+  /// Usuwa odebrany plik bez zapisywania.
+  Future<void> discardItem(TransferItem item) async {
+    final path = item.path;
+    if (path == null || item.saved) return;
+    try {
+      await File(path).delete();
+    } catch (_) {}
+    item.discarded = true;
+    notifyListeners();
+  }
+
+  /// Folder na zapisane pliki: Pobrane/Przesyl na komputerze,
   /// Dokumenty aplikacji na telefonie (widoczne w aplikacji Pliki).
   static Future<Directory> _receiveDir() async {
     if (Platform.isIOS || Platform.isAndroid) {

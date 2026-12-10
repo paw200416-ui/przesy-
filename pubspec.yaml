@@ -42,6 +42,8 @@ dependencies:
   crypto: ^3.0.8
   path: ^1.9.1
   file_picker: ^13.6.1
+  gal: ^3.0.1
+  share_plus: ^13.3.1
 
 dev_dependencies:
   flutter_test:
