@@ -69,6 +69,22 @@ class AppState extends ChangeNotifier {
     return Directory(p.join(base.path, 'Przesyl'));
   }
 
+  /// Wywoływane po powrocie aplikacji na ekran (ważne na iPhonie).
+  Future<void> onResumed() async {
+    final n = node;
+    final d = discovery;
+    if (n == null || d == null) return;
+    try {
+      await n.ensureServerAlive();
+      await d.startBroadcast(alias: n.identity.alias, port: n.port, platform: n.platform);
+      await d.refresh();
+      await refreshLocalAddresses();
+    } catch (e) {
+      startupError = e.toString();
+      notifyListeners();
+    }
+  }
+
   Future<void> refreshLocalAddresses() async {
     try {
       final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4);

@@ -18,6 +18,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   StreamSubscription<TransferItem>? _received;
+  AppLifecycleListener? _lifecycle;
 
   AppState get state => widget.state;
 
@@ -25,11 +26,13 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _received = state.received.listen(_onReceived);
+    if (!isDesktop) _lifecycle = AppLifecycleListener(onResume: state.onResumed);
   }
 
   @override
   void dispose() {
     _received?.cancel();
+    _lifecycle?.dispose();
     super.dispose();
   }
 

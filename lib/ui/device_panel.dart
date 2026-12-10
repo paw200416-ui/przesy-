@@ -46,7 +46,10 @@ class _DevicePanelState extends State<DevicePanel> {
 
   Future<void> _pickAndSend({bool media = false}) async {
     final files = await FilePicker.pickFiles(type: media ? FileType.media : FileType.any);
-    final paths = [for (final f in files) if (f.path != null) f.path!];
+    final paths = [
+      for (final f in files)
+        if (f.path != null) f.path!,
+    ];
     await _sendPaths(paths);
   }
 
@@ -94,60 +97,70 @@ class _DevicePanelState extends State<DevicePanel> {
     final online = state.isOnline(device.id);
     final history = state.historyFor(device.id);
 
-    final dropZone = DropTarget(
-      enable: isDesktop,
-      onDragEntered: (_) => setState(() => _dragging = true),
-      onDragExited: (_) => setState(() => _dragging = false),
-      onDragDone: (detail) {
-        setState(() => _dragging = false);
-        final paths = [
-          for (final f in detail.files)
-            if (f is! DropItemDirectory) f.path,
-        ];
-        if (paths.length < detail.files.length) {
-          _toast('Foldery pomijam: wysyłanie folderów będzie razem z synchronizacją.');
-        }
-        _sendPaths(paths);
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        height: 150,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          color: _dragging ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHighest,
-          border: Border.all(
-            color: _dragging ? theme.colorScheme.primary : theme.colorScheme.outlineVariant,
-            width: 2,
-          ),
-        ),
-        child: Center(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
+    final box = AnimatedContainer(
+      duration: const Duration(milliseconds: 150),
+      height: 150,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        color: _dragging ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHighest,
+        border: Border.all(color: _dragging ? theme.colorScheme.primary : theme.colorScheme.outlineVariant, width: 2),
+      ),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
             Icon(Icons.upload_file, size: 40, color: theme.colorScheme.primary),
             const SizedBox(height: 8),
             Text(isDesktop ? 'Przeciągnij tu pliki' : 'Wyślij pliki lub zdjęcia', style: theme.textTheme.titleMedium),
             const SizedBox(height: 8),
-            Wrap(spacing: 8, children: [
-              OutlinedButton(onPressed: () => _pickAndSend(), child: const Text('Wybierz pliki')),
-              if (!isDesktop) OutlinedButton(onPressed: () => _pickAndSend(media: true), child: const Text('Zdjęcia')),
-            ]),
-          ]),
+            Wrap(
+              spacing: 8,
+              children: [
+                OutlinedButton(onPressed: () => _pickAndSend(), child: const Text('Wybierz pliki')),
+                if (!isDesktop)
+                  OutlinedButton(onPressed: () => _pickAndSend(media: true), child: const Text('Zdjęcia')),
+              ],
+            ),
+          ],
         ),
       ),
     );
+
+    final dropZone = !isDesktop
+        ? box
+        : DropTarget(
+            enable: isDesktop,
+            onDragEntered: (_) => setState(() => _dragging = true),
+            onDragExited: (_) => setState(() => _dragging = false),
+            onDragDone: (detail) {
+              setState(() => _dragging = false);
+              final paths = [
+                for (final f in detail.files)
+                  if (f is! DropItemDirectory) f.path,
+              ];
+              if (paths.length < detail.files.length) {
+                _toast('Foldery pomijam: wysyłanie folderów będzie razem z synchronizacją.');
+              }
+              _sendPaths(paths);
+            },
+            child: box,
+          );
 
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
         if (widget.showHeader)
-          Row(children: [
-            Expanded(child: Text(device.alias, style: theme.textTheme.headlineSmall)),
-            PopupMenuButton<String>(
-              onSelected: (v) {
-                if (v == 'unpair') _confirmUnpair();
-              },
-              itemBuilder: (_) => const [PopupMenuItem(value: 'unpair', child: Text('Usuń parowanie'))],
-            ),
-          ]),
+          Row(
+            children: [
+              Expanded(child: Text(device.alias, style: theme.textTheme.headlineSmall)),
+              PopupMenuButton<String>(
+                onSelected: (v) {
+                  if (v == 'unpair') _confirmUnpair();
+                },
+                itemBuilder: (_) => const [PopupMenuItem(value: 'unpair', child: Text('Usuń parowanie'))],
+              ),
+            ],
+          ),
         Text(
           '${platformLabel(device.platform)} · ${online ? 'w sieci' : 'niewidoczne — wyślę na ostatni znany adres'}',
           style: theme.textTheme.bodySmall,
@@ -159,26 +172,26 @@ class _DevicePanelState extends State<DevicePanel> {
           controller: _text,
           minLines: 2,
           maxLines: 6,
-          decoration: const InputDecoration(
-            labelText: 'Tekst do wysłania',
-            border: OutlineInputBorder(),
-          ),
+          decoration: const InputDecoration(labelText: 'Tekst do wysłania', border: OutlineInputBorder()),
         ),
         const SizedBox(height: 8),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          FilledButton.icon(
-            icon: const Icon(Icons.send),
-            label: const Text('Wyślij tekst'),
-            onPressed: _sendingText ? null : () => _sendText(_text.text),
-          ),
-          OutlinedButton.icon(
-            icon: const Icon(Icons.content_paste),
-            label: const Text('Wyślij zawartość schowka'),
-            onPressed: _sendingText ? null : _sendClipboard,
-          ),
-          if (!widget.showHeader)
-            TextButton(onPressed: _confirmUnpair, child: const Text('Usuń parowanie')),
-        ]),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              icon: const Icon(Icons.send),
+              label: const Text('Wyślij tekst'),
+              onPressed: _sendingText ? null : () => _sendText(_text.text),
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.content_paste),
+              label: const Text('Wyślij zawartość schowka'),
+              onPressed: _sendingText ? null : _sendClipboard,
+            ),
+            if (!widget.showHeader) TextButton(onPressed: _confirmUnpair, child: const Text('Usuń parowanie')),
+          ],
+        ),
         const SizedBox(height: 24),
         Text('Historia', style: theme.textTheme.titleMedium),
         const SizedBox(height: 8),
@@ -216,34 +229,55 @@ class _HistoryTile extends StatelessWidget {
         ),
       if (incoming && item.kind == TransferKind.file && item.status == TransferStatus.done && isDesktop) ...[
         IconButton(tooltip: 'Otwórz', icon: const Icon(Icons.open_in_new), onPressed: () => openFile(item.path!)),
-        IconButton(tooltip: 'Pokaż w folderze', icon: const Icon(Icons.folder_open), onPressed: () => revealFile(item.path!)),
+        IconButton(
+          tooltip: 'Pokaż w folderze',
+          icon: const Icon(Icons.folder_open),
+          onPressed: () => revealFile(item.path!),
+        ),
       ],
     ];
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Row(children: [
-            Icon(incoming ? Icons.south_west : Icons.north_east,
-                color: item.status == TransferStatus.failed ? theme.colorScheme.error : theme.colorScheme.primary),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(item.title.isEmpty ? '(pusty tekst)' : item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-                Text('$time · ${incoming ? 'odebrano' : 'wysłano'} · $status',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                        color: item.status == TransferStatus.failed ? theme.colorScheme.error : null)),
-              ]),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  incoming ? Icons.south_west : Icons.north_east,
+                  color: item.status == TransferStatus.failed ? theme.colorScheme.error : theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.title.isEmpty ? '(pusty tekst)' : item.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        '$time · ${incoming ? 'odebrano' : 'wysłano'} · $status',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: item.status == TransferStatus.failed ? theme.colorScheme.error : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                ...actions,
+              ],
             ),
-            ...actions,
-          ]),
-          if (item.status == TransferStatus.inProgress && item.kind == TransferKind.file)
-            Padding(
-              padding: const EdgeInsets.only(top: 8, right: 8),
-              child: LinearProgressIndicator(value: item.size == 0 ? null : item.progress),
-            ),
-        ]),
+            if (item.status == TransferStatus.inProgress && item.kind == TransferKind.file)
+              Padding(
+                padding: const EdgeInsets.only(top: 8, right: 8),
+                child: LinearProgressIndicator(value: item.size == 0 ? null : item.progress),
+              ),
+          ],
+        ),
       ),
     );
   }

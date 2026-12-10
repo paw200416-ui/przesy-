@@ -174,6 +174,17 @@ void main() {
     expect((await onPc).text, 'po restarcie');
   });
 
+  test('serwer wraca po zamknięciu gniazda (jak na iPhonie w tle)', () async {
+    await pair();
+    expect(await pc.ensureServerAlive(), isFalse, reason: 'działający serwer zostaje');
+    await pc.debugKillServerSocket();
+    expect(await pc.ensureServerAlive(), isTrue);
+    mac.paired[pc.identity.id]!.lastPort = pc.port;
+    final onPc = pc.received.first;
+    await mac.sendText(pc.identity.id, 'po powrocie');
+    expect((await onPc).text, 'po powrocie');
+  });
+
   group('sanitizeFileName', () {
     test('usuwa ścieżki i niedozwolone znaki', () {
       expect(sanitizeFileName('../../etc/passwd'), 'passwd');

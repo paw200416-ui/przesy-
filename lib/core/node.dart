@@ -60,7 +60,8 @@ class PrzesylNode {
   /// Zakończone odbiory (pliki i teksty).
   Stream<TransferItem> get received => _incoming.stream;
 
-  int get port => _server?.port ?? 0;
+  int _boundPort = 0;
+  int get port => _boundPort;
 
   ActivePairCode? get pairCode {
     final code = _pairCode;
@@ -81,6 +82,7 @@ class PrzesylNode {
     if (_server == null) {
       throw PrzesylException('Nie udało się uruchomić serwera.');
     }
+    _boundPort = _server!.port;
     _server!.listen(_handle, onError: (_) {});
   }
 
@@ -95,6 +97,34 @@ class PrzesylNode {
       }
     }
   }
+
+  /// Na telefonie system potrafi zamknąć gniazdo serwera, gdy aplikacja
+  /// jest w tle. Po powrocie sprawdzamy je i w razie potrzeby uruchamiamy
+  /// serwer ponownie. Zwraca true, jeśli serwer został uruchomiony od nowa.
+  Future<bool> ensureServerAlive() async {
+    final server = _server;
+    if (server != null) {
+      try {
+        final socket = await Socket.connect(InternetAddress.loopbackIPv4, _boundPort,
+            timeout: const Duration(seconds: 1));
+        socket.destroy();
+        return false;
+      } catch (_) {
+        await server.close(force: true);
+      }
+    }
+    final context = identity.securityContext();
+    final previousPort = server != null ? _boundPort : preferredPort;
+    _server = await _bind(context, previousPort) ?? await _bind(context, 0);
+    if (_server == null) throw PrzesylException('Nie udało się uruchomić serwera.');
+    _boundPort = _server!.port;
+    _server!.listen(_handle, onError: (_) {});
+    _notify();
+    return true;
+  }
+
+  /// Tylko do testów: symuluje zamknięcie gniazda przez system.
+  Future<void> debugKillServerSocket() async => _server?.close(force: true);
 
   Future<void> stop() async {
     await _server?.close(force: true);
